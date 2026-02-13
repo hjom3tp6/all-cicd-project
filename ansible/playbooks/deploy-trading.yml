@@ -1,0 +1,134 @@
+---
+########################################
+# Deploy Trading System (Blue-Green)
+# Usage:
+#   ansible-playbook playbooks/deploy-trading.yml \
+#     -i inventories/<env>/aws_ec2.yml \
+#     -e "deployment_color=green" \
+#     -e "trading_app_artifact_source=/tmp/trading-system.jar" \
+#     -e "app_version=2.1.0"
+########################################
+
+- name: "Deploy Trading System - {{ deployment_color | default('blue') }} environment"
+  hosts: "color_{{ deployment_color | default('blue') }}:&app_trading-system"
+  become: yes
+  gather_facts: yes
+  serial: 1  # One instance at a time for trading system safety
+  max_fail_percentage: 0
+
+  pre_tasks:
+    - name: Validate required variables
+      assert:
+        that:
+          - deployment_color is defined
+          - trading_app_artifact_source is defined
+          - app_version is defined
+        fail_msg: "Required variables: deployment_color, trading_app_artifact_source, app_version"
+
+    - name: Display deployment information
+      debug:
+        msg: |
+          ╔══════════════════════════════════════════════╗
+          ║  Trading System Deployment                    ║
+          ║  Color:   {{ deployment_color }}              ║
+          ║  Version: {{ app_version }}                   ║
+          ║  Env:     {{ env }}                           ║
+          ║  ⚠️  Serial: 1 (one at a time)               ║
+          ╚══════════════════════════════════════════════╝
+
+    # Graceful drain before deployment
+    - name: Notify ALB to stop sending traffic (pre-drain)
+      command: >
+        aws elbv2 deregister-targets
+        --target-group-arn {{ target_group_arn | default('') }}
+        --targets Id={{ ansible_ec2_instance_id | default(inventory_hostname) }}
+      when: target_group_arn is defined
+      ignore_errors: yes
+
+    - name: Wait for connections to drain
+      pause:
+        seconds: 30
+      when: target_group_arn is defined
+
+    - name: Create backup of current JAR
+      copy:
+        src: "{{ trading_app_jar_path }}"
+        dest: "{{ trading_app_jar_path }}.backup.{{ ansible_date_time.epoch }}"
+        remote_src: yes
+      ignore_errors: yes
+
+  roles:
+    - role: trading-app
+      vars:
+        trading_app_artifact_source: "{{ trading_app_artifact_source }}"
+
+  post_tasks:
+    - name: Run comprehensive smoke tests
+      uri:
+        url: "http://localhost:{{ trading_app_management_port }}/actuator/health"
+        method: GET
+        status_code: 200
+        return_content: yes
+      retries: 10
+      delay: 10
+      register: health_check
+
+    - name: Verify health details
+      assert:
+        that:
+          - health_check.json.status == "UP"
+        fail_msg: "Trading System health check failed! Status: {{ health_check.json.status | default('UNKNOWN') }}"
+
+    - name: Check application info endpoint
+      uri:
+        url: "http://localhost:{{ trading_app_management_port }}/actuator/info"
+        method: GET
+        status_code: 200
+      retries: 3
+      delay: 5
+
+    - name: Re-register with ALB
+      command: >
+        aws elbv2 register-targets
+        --target-group-arn {{ target_group_arn | default('') }}
+        --targets Id={{ ansible_ec2_instance_id | default(inventory_hostname) }}
+      when: target_group_arn is defined
+      ignore_errors: yes
+
+    - name: Wait for ALB health check to pass
+      pause:
+        seconds: 60
+      when: target_group_arn is defined
+
+    - name: Deployment success notification
+      debug:
+        msg: "✅ Trading System {{ app_version }} deployed successfully to {{ inventory_hostname }}"
+
+  # Rollback handler
+  rescue:
+    - name: "⚠️ ROLLBACK - Restoring previous version"
+      debug:
+        msg: "Deployment failed! Rolling back..."
+
+    - name: Find latest backup JAR
+      find:
+        paths: /opt/trading-app/
+        patterns: "*.backup.*"
+        file_type: file
+      register: backup_files
+
+    - name: Restore backup JAR
+      copy:
+        src: "{{ (backup_files.files | sort(attribute='mtime') | last).path }}"
+        dest: "{{ trading_app_jar_path }}"
+        remote_src: yes
+      when: backup_files.matched > 0
+
+    - name: Restart trading app with previous version
+      systemd:
+        name: trading-app
+        state: restarted
+
+    - name: Fail the play after rollback
+      fail:
+        msg: "Deployment rolled back. Previous version restored."

@@ -1,0 +1,134 @@
+---
+########################################
+# Common Role - OS Hardening & Base Packages
+########################################
+
+- name: Update system packages
+  yum:
+    name: "*"
+    state: latest
+    security: yes
+  when: ansible_os_family == "RedHat"
+
+- name: Install essential packages
+  yum:
+    name:
+      - amazon-cloudwatch-agent
+      - amazon-ssm-agent
+      - awscli
+      - jq
+      - curl
+      - wget
+      - htop
+      - iotop
+      - ntp
+      - chrony
+      - unzip
+      - vim
+      - tree
+      - lsof
+      - tcpdump
+      - net-tools
+      - bind-utils
+    state: present
+
+# ─── Time Synchronization ─────────────────────────────
+- name: Enable and start chronyd
+  systemd:
+    name: chronyd
+    enabled: yes
+    state: started
+
+# ─── SSH Hardening ─────────────────────────────────────
+- name: Configure SSH daemon
+  template:
+    src: sshd_config.j2
+    dest: /etc/ssh/sshd_config
+    owner: root
+    group: root
+    mode: '0600'
+    validate: 'sshd -t -f %s'
+  notify: restart sshd
+
+# ─── Firewall (iptables baseline) ─────────────────────
+- name: Install iptables-services
+  yum:
+    name: iptables-services
+    state: present
+
+# ─── Fail2Ban ──────────────────────────────────────────
+- name: Install fail2ban
+  yum:
+    name: fail2ban
+    state: present
+  when: fail2ban_enabled | default(true)
+
+- name: Configure fail2ban
+  template:
+    src: jail.local.j2
+    dest: /etc/fail2ban/jail.local
+    owner: root
+    group: root
+    mode: '0644'
+  when: fail2ban_enabled | default(true)
+  notify: restart fail2ban
+
+# ─── Audit Daemon (Compliance) ────────────────────────
+- name: Install auditd
+  yum:
+    name: audit
+    state: present
+  when: auditd_enabled | default(false)
+
+- name: Configure audit rules
+  template:
+    src: audit.rules.j2
+    dest: /etc/audit/rules.d/enterprise.rules
+    owner: root
+    group: root
+    mode: '0640'
+  when: auditd_enabled | default(false)
+  notify: restart auditd
+
+# ─── Kernel Hardening ─────────────────────────────────
+- name: Apply sysctl hardening parameters
+  sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/99-enterprise-hardening.conf
+    reload: yes
+  loop:
+    - { key: "net.ipv4.conf.all.accept_redirects", value: "0" }
+    - { key: "net.ipv4.conf.default.accept_redirects", value: "0" }
+    - { key: "net.ipv4.conf.all.send_redirects", value: "0" }
+    - { key: "net.ipv4.conf.all.accept_source_route", value: "0" }
+    - { key: "net.ipv4.conf.all.log_martians", value: "1" }
+    - { key: "net.ipv4.icmp_echo_ignore_broadcasts", value: "1" }
+    - { key: "net.ipv4.tcp_syncookies", value: "1" }
+    - { key: "net.ipv4.tcp_max_syn_backlog", value: "4096" }
+    - { key: "fs.suid_dumpable", value: "0" }
+    - { key: "kernel.randomize_va_space", value: "2" }
+    - { key: "vm.swappiness", value: "10" }
+
+# ─── Log Rotation ─────────────────────────────────────
+- name: Configure logrotate for application logs
+  template:
+    src: app-logrotate.j2
+    dest: /etc/logrotate.d/enterprise-apps
+    owner: root
+    group: root
+    mode: '0644'
+
+# ─── Create application directories ───────────────────
+- name: Create standard application directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - /opt/apps
+    - /var/log/ansible
+    - /opt/scripts
+    - /opt/monitoring

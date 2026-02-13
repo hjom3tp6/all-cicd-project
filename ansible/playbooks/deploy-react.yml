@@ -1,0 +1,73 @@
+---
+########################################
+# Deploy React App (Blue-Green)
+# Usage:
+#   ansible-playbook playbooks/deploy-react.yml \
+#     -i inventories/<env>/aws_ec2.yml \
+#     -e "deployment_color=green" \
+#     -e "react_app_artifact_path=/tmp/react-build/" \
+#     -e "app_version=1.2.3"
+########################################
+
+- name: "Deploy React App - {{ deployment_color | default('blue') }} environment"
+  hosts: "color_{{ deployment_color | default('blue') }}:&app_react-frontend"
+  become: yes
+  gather_facts: yes
+  serial: "{{ serial_percentage | default('50%') }}"
+  max_fail_percentage: 0
+
+  pre_tasks:
+    - name: Validate required variables
+      assert:
+        that:
+          - deployment_color is defined
+          - react_app_artifact_path is defined
+          - app_version is defined
+        fail_msg: "Required variables: deployment_color, react_app_artifact_path, app_version"
+
+    - name: Display deployment information
+      debug:
+        msg: |
+          ╔══════════════════════════════════════════════╗
+          ║  React App Deployment                        ║
+          ║  Color:   {{ deployment_color }}              ║
+          ║  Version: {{ app_version }}                   ║
+          ║  Env:     {{ env }}                           ║
+          ╚══════════════════════════════════════════════╝
+
+    - name: Create deployment marker
+      copy:
+        content: |
+          {
+            "version": "{{ app_version }}",
+            "color": "{{ deployment_color }}",
+            "deployed_at": "{{ ansible_date_time.iso8601 }}",
+            "deployed_by": "{{ lookup('env', 'BUILD_USER') | default('ansible') }}"
+          }
+        dest: /opt/react-app/deployment-info.json
+        owner: nginx
+        group: nginx
+        mode: '0644'
+
+  roles:
+    - role: nginx
+      vars:
+        react_app_artifact_path: "{{ react_app_artifact_path }}"
+
+  post_tasks:
+    - name: Run smoke tests
+      uri:
+        url: "http://localhost:{{ react_app_port }}/health"
+        method: GET
+        status_code: 200
+        return_content: yes
+      retries: 5
+      delay: 5
+      register: smoke_test
+
+    - name: Validate deployment version
+      assert:
+        that:
+          - smoke_test.status == 200
+        fail_msg: "React App smoke test failed!"
+        success_msg: "React App {{ app_version }} deployed successfully to {{ deployment_color }}"

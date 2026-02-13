@@ -1,0 +1,202 @@
+########################################
+# Notification Service - Default Values
+# Override per-environment via values-<env>.yaml
+########################################
+
+# ─── Image Configuration ──────────────────────────────
+image:
+  repository: 123456789012.dkr.ecr.ap-northeast-1.amazonaws.com/notification-service
+  tag: "latest"
+  pullPolicy: Always
+
+# ─── Replica & Scaling ────────────────────────────────
+replicaCount: 2
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Percent
+          value: 10
+          periodSeconds: 60
+
+# ─── Service Configuration ───────────────────────────
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8000
+
+# ─── Application Configuration ──────────────────────
+app:
+  port: 8000
+  environment: staging
+  logLevel: INFO
+  workers: "2"
+  maxRetries: "3"
+  notificationBatchSize: "10"
+
+# ─── Database Credentials (External Secret) ─────────
+database:
+  # ExternalSecret 會從 AWS Secrets Manager 同步
+  externalSecret:
+    enabled: true
+    secretStore: aws-secrets-manager
+    refreshInterval: 1h
+    # AWS Secrets Manager 中的 Secret Name
+    remoteSecretName: enterprise-cicd/notification-service/db-credentials
+  # 或直接設定（僅限 dev，CI/CD 注入）
+  host: ""
+  port: "3306"
+  name: "notification_db"
+  username: ""
+  password: ""
+
+# ─── AWS Configuration ──────────────────────────────
+aws:
+  region: ap-northeast-1
+
+# ─── Resources ────────────────────────────────────────
+resources:
+  requests:
+    cpu: 200m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+# ─── Health Checks ───────────────────────────────────
+probes:
+  liveness:
+    path: /health
+    port: 8000
+    initialDelaySeconds: 15
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    path: /ready
+    port: 8000
+    initialDelaySeconds: 10
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  startup:
+    path: /health
+    port: 8000
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    failureThreshold: 30
+
+# ─── Pod Security ────────────────────────────────────
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  fsGroup: 1000
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+# ─── Service Account ─────────────────────────────────
+serviceAccount:
+  create: true
+  name: notification-service
+  annotations: {}
+  # EKS IRSA annotation 由環境 values 覆蓋
+  # eks.amazonaws.com/role-arn: arn:aws:iam::role/...
+
+# ─── Pod Disruption Budget ───────────────────────────
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# ─── Network Policy ──────────────────────────────────
+networkPolicy:
+  enabled: true
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8000
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: monitoring
+      ports:
+        - protocol: TCP
+          port: 8000
+  egress:
+    - ports:
+        - protocol: TCP
+          port: 3306   # MySQL
+        - protocol: TCP
+          port: 443    # AWS APIs (SES, SNS, Secrets Manager)
+        - protocol: TCP
+          port: 53     # DNS
+        - protocol: UDP
+          port: 53     # DNS
+
+# ─── Ingress ─────────────────────────────────────────
+ingress:
+  enabled: false
+  className: nginx
+  annotations: {}
+  hosts:
+    - host: notification.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+# ─── Pod Anti-Affinity (HA) ──────────────────────────
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - notification-service
+          topologyKey: kubernetes.io/hostname
+
+# ─── Tolerations & Node Selector ─────────────────────
+tolerations: []
+nodeSelector: {}
+
+# ─── Deployment Strategy ─────────────────────────────
+strategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 1
+    maxUnavailable: 0
+
+# ─── Prometheus Monitoring ────────────────────────────
+metrics:
+  enabled: true
+  port: 8000
+  path: /metrics
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    namespace: ""

@@ -1,0 +1,42 @@
+{{/*
+Helm Chart Tests - Verify service connectivity after install/upgrade
+*/}}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "{{ include "notification-service.fullname" . }}-test"
+  namespace: {{ include "notification-service.namespace" . }}
+  labels:
+    {{- include "notification-service.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-weight": "1"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  containers:
+    - name: health-check
+      image: curlimages/curl:latest
+      command:
+        - sh
+        - -c
+        - |
+          echo "Testing notification-service health endpoint..."
+          curl -sf http://{{ include "notification-service.fullname" . }}:{{ .Values.service.port }}/health
+          RESULT=$?
+          if [ $RESULT -eq 0 ]; then
+            echo "✅ Health check passed"
+          else
+            echo "❌ Health check failed"
+            exit 1
+          fi
+
+          echo "Testing notification-service ready endpoint..."
+          curl -sf http://{{ include "notification-service.fullname" . }}:{{ .Values.service.port }}/ready
+          RESULT=$?
+          if [ $RESULT -eq 0 ]; then
+            echo "✅ Readiness check passed"
+          else
+            echo "❌ Readiness check failed"
+            exit 1
+          fi

@@ -1,0 +1,284 @@
+////////////////////////////////////////
+// Jenkinsfile - Notification Service (Python/EKS)
+// Helm-based Deployment on Kubernetes
+////////////////////////////////////////
+
+@Library('enterprise-cicd-library') _
+
+pipeline {
+    agent {
+        label 'docker-agent'
+    }
+
+    options {
+        timeout(time: 60, unit: 'MINUTES')
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+        ansiColor('xterm')
+    }
+
+    environment {
+        APP_NAME        = 'notification-service'
+        AWS_REGION      = 'ap-northeast-1'
+        ECR_REPO        = credentials('ecr-repo-url')
+        SLACK_CHANNEL   = '#notification-deployments'
+        PYTHON_VERSION  = '3.11'
+        HELM_CHART_PATH = 'kubernetes/charts/notification-service'
+    }
+
+    parameters {
+        choice(
+            name: 'ENVIRONMENT',
+            choices: ['dev', 'staging', 'production'],
+            description: 'Target deployment environment'
+        )
+        booleanParam(
+            name: 'SKIP_TESTS',
+            defaultValue: false,
+            description: 'Skip test stage (dev only)'
+        )
+        booleanParam(
+            name: 'DRY_RUN',
+            defaultValue: false,
+            description: 'Helm dry-run only (no actual deploy)'
+        )
+    }
+
+    stages {
+        // ─── Checkout ──────────────────────────────────
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    env.APP_VERSION = sh(
+                        script: "python3 setup.py --version 2>/dev/null || echo '0.0.0'",
+                        returnStdout: true
+                    ).trim()
+                    env.GIT_COMMIT_SHORT = sh(
+                        script: 'git rev-parse --short HEAD',
+                        returnStdout: true
+                    ).trim()
+                    env.BUILD_TAG = "${env.APP_VERSION}-${env.GIT_COMMIT_SHORT}"
+                    env.DOCKER_TAG = "${env.ECR_REPO}/${env.APP_NAME}:${env.BUILD_TAG}"
+
+                    utils.notifySlack('STARTED',
+                        "Notification Service ${env.BUILD_TAG} → ${params.ENVIRONMENT} (Helm)",
+                        env.SLACK_CHANNEL)
+                }
+            }
+        }
+
+        // ─── Python Setup & Lint ───────────────────────
+        stage('Lint & Quality') {
+            when {
+                not { expression { params.SKIP_TESTS && params.ENVIRONMENT == 'dev' } }
+            }
+            steps {
+                sh '''
+                    python3 -m venv .venv
+                    . .venv/bin/activate
+                    pip install -r requirements.txt -r requirements-dev.txt
+
+                    echo "=== Running flake8 ==="
+                    flake8 src/ --max-line-length=120 --format=pylint --output-file=flake8-report.txt || true
+
+                    echo "=== Running mypy ==="
+                    mypy src/ --ignore-missing-imports || true
+
+                    echo "=== Running bandit (security) ==="
+                    bandit -r src/ -f json -o bandit-report.json || true
+                '''
+            }
+            post {
+                always {
+                    recordIssues(tools: [pyLint(pattern: 'flake8-report.txt')])
+                }
+            }
+        }
+
+        // ─── Unit Tests ────────────────────────────────
+        stage('Unit Tests') {
+            when {
+                not { expression { params.SKIP_TESTS && params.ENVIRONMENT == 'dev' } }
+            }
+            steps {
+                sh '''
+                    . .venv/bin/activate
+                    pytest tests/ \
+                        --cov=src \
+                        --cov-report=xml:coverage.xml \
+                        --cov-report=html:htmlcov \
+                        --junitxml=pytest-report.xml \
+                        -v
+                '''
+            }
+            post {
+                always {
+                    junit 'pytest-report.xml'
+                    cobertura coberturaReportFile: 'coverage.xml'
+                }
+            }
+        }
+
+        // ─── Docker Build ──────────────────────────────
+        stage('Docker Build') {
+            steps {
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    utils.dockerBuildAndPush(
+                        env.APP_NAME,
+                        env.BUILD_TAG,
+                        env.ECR_REPO
+                    )
+                }
+            }
+        }
+
+        // ─── Container Image Scan ──────────────────────
+        stage('Image Scan') {
+            steps {
+                sh """
+                    trivy image \
+                        --severity HIGH,CRITICAL \
+                        --exit-code 1 \
+                        --format table \
+                        ${env.DOCKER_TAG} || true
+                """
+            }
+        }
+
+        // ─── Helm Lint ─────────────────────────────────
+        stage('Helm Lint') {
+            steps {
+                sh """
+                    helm lint ${env.HELM_CHART_PATH} \
+                        -f ${env.HELM_CHART_PATH}/values-${params.ENVIRONMENT}.yaml \
+                        --set image.tag=${env.BUILD_TAG}
+                """
+            }
+        }
+
+        // ─── Helm Template (Dry Run) ───────────────────
+        stage('Helm Template') {
+            steps {
+                sh """
+                    echo "=== Rendered manifests for ${params.ENVIRONMENT} ==="
+                    helm template ${env.APP_NAME} ${env.HELM_CHART_PATH} \
+                        -f ${env.HELM_CHART_PATH}/values-${params.ENVIRONMENT}.yaml \
+                        --set image.repository=${env.ECR_REPO}/${env.APP_NAME} \
+                        --set image.tag=${env.BUILD_TAG} \
+                        --namespace notification-service \
+                        > rendered-manifests.yaml
+
+                    cat rendered-manifests.yaml
+                """
+                archiveArtifacts artifacts: 'rendered-manifests.yaml', fingerprint: true
+            }
+        }
+
+        // ─── Helm Diff (Preview) ───────────────────────
+        stage('Helm Diff') {
+            steps {
+                sh """
+                    aws eks update-kubeconfig \
+                        --name enterprise-cicd-${params.ENVIRONMENT}-eks \
+                        --region ${env.AWS_REGION}
+
+                    helm diff upgrade ${env.APP_NAME} ${env.HELM_CHART_PATH} \
+                        --namespace notification-service \
+                        -f ${env.HELM_CHART_PATH}/values-${params.ENVIRONMENT}.yaml \
+                        --set image.repository=${env.ECR_REPO}/${env.APP_NAME} \
+                        --set image.tag=${env.BUILD_TAG} \
+                        --allow-unreleased || true
+                """
+            }
+        }
+
+        // ─── Deploy to EKS via Helm ────────────────────
+        stage('Deploy to EKS') {
+            when {
+                not { expression { params.DRY_RUN } }
+            }
+            steps {
+                sh """
+                    kubectl create namespace notification-service \
+                        --dry-run=client -o yaml | kubectl apply -f -
+
+                    helm upgrade --install ${env.APP_NAME} ${env.HELM_CHART_PATH} \
+                        --namespace notification-service \
+                        -f ${env.HELM_CHART_PATH}/values-${params.ENVIRONMENT}.yaml \
+                        --set image.repository=${env.ECR_REPO}/${env.APP_NAME} \
+                        --set image.tag=${env.BUILD_TAG} \
+                        --set app.environment=${params.ENVIRONMENT} \
+                        --wait \
+                        --timeout 5m \
+                        --atomic \
+                        --cleanup-on-fail
+                """
+            }
+        }
+
+        // ─── Helm Tests (Smoke) ────────────────────────
+        stage('Helm Tests') {
+            when {
+                not { expression { params.DRY_RUN } }
+            }
+            steps {
+                sh """
+                    echo "=== Running Helm tests ==="
+                    helm test ${env.APP_NAME} \
+                        --namespace notification-service \
+                        --timeout 2m
+
+                    echo "=== Rollout status ==="
+                    kubectl rollout status deployment/${env.APP_NAME} \
+                        -n notification-service \
+                        --timeout=300s
+
+                    echo "=== Release info ==="
+                    helm list --namespace notification-service
+                    helm history ${env.APP_NAME} --namespace notification-service --max 5
+                """
+            }
+        }
+
+        // ─── Production Approval ───────────────────────
+        stage('Production Approval') {
+            when {
+                expression { params.ENVIRONMENT == 'production' }
+            }
+            steps {
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    utils.waitForApproval('Notification Service Production Deploy', 60)
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            script {
+                def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                def mode = params.DRY_RUN ? "(DRY RUN)" : ""
+                utils.notifySlack('SUCCESS',
+                    "Notification Service ${env.BUILD_TAG} → ${params.ENVIRONMENT} EKS (Helm) ${mode}",
+                    env.SLACK_CHANNEL)
+            }
+        }
+        failure {
+            script {
+                def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                utils.notifySlack('FAILURE',
+                    "Notification Service ${env.BUILD_TAG} FAILED on ${params.ENVIRONMENT}\n" +
+                    "Rollback: helm rollback ${env.APP_NAME} --namespace notification-service",
+                    env.SLACK_CHANNEL)
+            }
+        }
+        always {
+            cleanWs()
+        }
+    }
+}

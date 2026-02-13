@@ -1,0 +1,107 @@
+---
+########################################
+# Blue-Green Traffic Switch Playbook
+# Switches ALB listener rules to point to the new color
+#
+# Usage:
+#   ansible-playbook playbooks/blue-green-switch.yml \
+#     -e "env=production" \
+#     -e "app_name=react-frontend" \
+#     -e "target_color=green" \
+#     -e "listener_arn=arn:aws:elasticloadbalancing:..." \
+#     -e "blue_tg_arn=arn:aws:elasticloadbalancing:..." \
+#     -e "green_tg_arn=arn:aws:elasticloadbalancing:..."
+########################################
+
+- name: "Blue-Green Switch: {{ app_name }} → {{ target_color }}"
+  hosts: localhost
+  connection: local
+  gather_facts: no
+
+  pre_tasks:
+    - name: Validate required variables
+      assert:
+        that:
+          - env is defined
+          - app_name is defined
+          - target_color is defined
+          - listener_arn is defined
+          - blue_tg_arn is defined
+          - green_tg_arn is defined
+        fail_msg: "Missing required variables for blue-green switch"
+
+    - name: Set target group ARN based on color
+      set_fact:
+        active_tg_arn: "{{ green_tg_arn if target_color == 'green' else blue_tg_arn }}"
+        standby_tg_arn: "{{ blue_tg_arn if target_color == 'green' else green_tg_arn }}"
+
+    - name: Display switch information
+      debug:
+        msg: |
+          ╔══════════════════════════════════════════════╗
+          ║  🔄 BLUE-GREEN TRAFFIC SWITCH                ║
+          ║                                              ║
+          ║  App:         {{ app_name }}                  ║
+          ║  Environment: {{ env }}                       ║
+          ║  Switching:   → {{ target_color }}            ║
+          ║  Active TG:   {{ active_tg_arn[-30:] }}       ║
+          ╚══════════════════════════════════════════════╝
+
+  tasks:
+    # ─── Pre-switch Validation ───────────────────────
+    - name: Check target group health (new color)
+      command: >
+        aws elbv2 describe-target-health
+        --target-group-arn {{ active_tg_arn }}
+        --query 'TargetHealthDescriptions[*].TargetHealth.State'
+        --output json
+      register: tg_health
+
+    - name: Validate all targets are healthy
+      assert:
+        that:
+          - "'unhealthy' not in tg_health.stdout"
+        fail_msg: "❌ Target group {{ target_color }} has unhealthy targets! Aborting switch."
+        success_msg: "✅ All targets in {{ target_color }} are healthy"
+
+    # ─── Perform the Switch ──────────────────────────
+    - name: "Switch traffic to {{ target_color }}"
+      command: >
+        aws elbv2 modify-listener
+        --listener-arn {{ listener_arn }}
+        --default-actions Type=forward,TargetGroupArn={{ active_tg_arn }}
+      register: switch_result
+
+    - name: Display switch result
+      debug:
+        msg: "Traffic switched to {{ target_color }}: {{ switch_result.rc == 0 }}"
+
+    # ─── Post-switch Validation ──────────────────────
+    - name: Wait for traffic to settle
+      pause:
+        seconds: 30
+
+    - name: Verify listener is pointing to correct target group
+      command: >
+        aws elbv2 describe-listeners
+        --listener-arns {{ listener_arn }}
+        --query 'Listeners[0].DefaultActions[0].TargetGroupArn'
+        --output text
+      register: current_tg
+
+    - name: Confirm switch was successful
+      assert:
+        that:
+          - current_tg.stdout == active_tg_arn
+        fail_msg: "❌ Switch verification failed! Listener not pointing to {{ target_color}}"
+        success_msg: "✅ Switch verified: traffic now flowing to {{ target_color }}"
+
+    - name: Log switch event
+      debug:
+        msg: |
+          ══════════════════════════════════════════════
+          ✅ BLUE-GREEN SWITCH COMPLETE
+          App:      {{ app_name }}
+          Color:    {{ target_color }}
+          Time:     {{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }}
+          ══════════════════════════════════════════════

@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "notification-service.fullname" . }}
+  namespace: {{ include "notification-service.namespace" . }}
+  labels:
+    {{- include "notification-service.labels" . | nindent 4 }}
+data:
+  log_level: {{ .Values.app.logLevel | quote }}
+  workers: {{ .Values.app.workers | quote }}
+  max_retries: {{ .Values.app.maxRetries | quote }}
+  notification_batch_size: {{ .Values.app.notificationBatchSize | quote }}

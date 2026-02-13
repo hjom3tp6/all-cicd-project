@@ -1,0 +1,18 @@
+1. Get the application URL by running these commands:
+{{- if .Values.ingress.enabled }}
+{{- range $host := .Values.ingress.hosts }}
+  {{- range .paths }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}{{ .path }}
+  {{- end }}
+{{- end }}
+{{- else if contains "ClusterIP" .Values.service.type }}
+  export POD_NAME=$(kubectl get pods --namespace {{ include "notification-service.namespace" . }} -l "{{ include "notification-service.selectorLabels" . | replace ": " "=" | replace "\n" "," }}" -o jsonpath="{.items[0].metadata.name}")
+  kubectl port-forward $POD_NAME 8000:{{ .Values.app.port }} --namespace {{ include "notification-service.namespace" . }}
+  echo "Visit http://127.0.0.1:8000/health"
+{{- end }}
+
+2. Run Helm tests:
+  helm test {{ .Release.Name }} --namespace {{ include "notification-service.namespace" . }}
+
+3. Check deployment status:
+  kubectl rollout status deployment/{{ include "notification-service.fullname" . }} --namespace {{ include "notification-service.namespace" . }}

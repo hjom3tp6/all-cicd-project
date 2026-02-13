@@ -1,0 +1,270 @@
+////////////////////////////////////////
+// Jenkinsfile - React App CI/CD Pipeline
+// Blue-Green Deployment with GitOps
+////////////////////////////////////////
+
+@Library('enterprise-cicd-library') _
+
+pipeline {
+    agent {
+        label 'docker-agent'
+    }
+
+    options {
+        timeout(time: 60, unit: 'MINUTES')
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+        ansiColor('xterm')
+    }
+
+    environment {
+        APP_NAME        = 'react-frontend'
+        AWS_REGION      = 'ap-northeast-1'
+        ECR_REPO        = credentials('ecr-repo-url')
+        SLACK_CHANNEL   = '#frontend-deployments'
+        NODE_VERSION    = '20'
+    }
+
+    parameters {
+        choice(
+            name: 'ENVIRONMENT',
+            choices: ['dev', 'staging', 'production'],
+            description: 'Target deployment environment'
+        )
+        choice(
+            name: 'DEPLOYMENT_COLOR',
+            choices: ['auto', 'blue', 'green'],
+            description: 'Deployment color (auto will select standby)'
+        )
+        booleanParam(
+            name: 'SKIP_TESTS',
+            defaultValue: false,
+            description: 'Skip test stage (dev only)'
+        )
+        booleanParam(
+            name: 'SWITCH_TRAFFIC',
+            defaultValue: false,
+            description: 'Automatically switch traffic after deployment'
+        )
+    }
+
+    stages {
+        // ─── Checkout & Setup ──────────────────────────
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    env.APP_VERSION = sh(
+                        script: "node -p \"require('./package.json').version\"",
+                        returnStdout: true
+                    ).trim()
+                    env.GIT_COMMIT_SHORT = sh(
+                        script: 'git rev-parse --short HEAD',
+                        returnStdout: true
+                    ).trim()
+                    env.BUILD_TAG = "${env.APP_VERSION}-${env.GIT_COMMIT_SHORT}-${env.BUILD_NUMBER}"
+
+                    utils.notifySlack('STARTED',
+                        "React App ${env.BUILD_TAG} → ${params.ENVIRONMENT}",
+                        env.SLACK_CHANNEL)
+                }
+            }
+        }
+
+        // ─── Install Dependencies ──────────────────────
+        stage('Install') {
+            steps {
+                sh '''
+                    node --version
+                    npm ci --prefer-offline
+                '''
+            }
+        }
+
+        // ─── Lint & Type Check ─────────────────────────
+        stage('Lint & Quality') {
+            when {
+                not { expression { params.SKIP_TESTS && params.ENVIRONMENT == 'dev' } }
+            }
+            parallel {
+                stage('ESLint') {
+                    steps {
+                        sh 'npm run lint -- --format=checkstyle --output-file=eslint-report.xml || true'
+                    }
+                    post {
+                        always {
+                            recordIssues(tools: [checkStyle(pattern: 'eslint-report.xml')])
+                        }
+                    }
+                }
+                stage('Type Check') {
+                    steps {
+                        sh 'npx tsc --noEmit'
+                    }
+                }
+            }
+        }
+
+        // ─── Unit Tests ────────────────────────────────
+        stage('Unit Tests') {
+            when {
+                not { expression { params.SKIP_TESTS && params.ENVIRONMENT == 'dev' } }
+            }
+            steps {
+                sh 'npm run test -- --ci --coverage --reporters=jest-junit'
+            }
+            post {
+                always {
+                    junit 'junit.xml'
+                    publishHTML(target: [
+                        reportDir: 'coverage/lcov-report',
+                        reportFiles: 'index.html',
+                        reportName: 'Coverage Report'
+                    ])
+                }
+            }
+        }
+
+        // ─── Security Audit ────────────────────────────
+        stage('Security Audit') {
+            steps {
+                sh 'npm audit --production --audit-level=high || true'
+                sh 'npx snyk test --severity-threshold=high || true'
+            }
+        }
+
+        // ─── Build ─────────────────────────────────────
+        stage('Build') {
+            steps {
+                sh """
+                    REACT_APP_VERSION=${env.BUILD_TAG} \
+                    REACT_APP_ENV=${params.ENVIRONMENT} \
+                    npm run build
+                """
+            }
+            post {
+                success {
+                    archiveArtifacts artifacts: 'build/**/*', fingerprint: true
+                }
+            }
+        }
+
+        // ─── SAST Scan ─────────────────────────────────
+        stage('SAST Scan') {
+            when {
+                expression { params.ENVIRONMENT != 'dev' }
+            }
+            steps {
+                sh 'npx sonar-scanner || true'
+            }
+        }
+
+        // ─── Deploy to Environment ─────────────────────
+        stage('Deploy') {
+            steps {
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    def color = params.DEPLOYMENT_COLOR == 'auto' ?
+                        utils.getStandbyColor('blue') : params.DEPLOYMENT_COLOR
+
+                    // Stash build artifacts
+                    stash name: 'react-build', includes: 'build/**/*'
+
+                    // Deploy via Ansible
+                    withCredentials([
+                        sshUserPrivateKey(
+                            credentialsId: "${params.ENVIRONMENT}-ssh-key",
+                            keyFileVariable: 'SSH_KEY'
+                        )
+                    ]) {
+                        utils.ansibleDeploy(
+                            'deploy-react.yml',
+                            params.ENVIRONMENT,
+                            [
+                                deployment_color: color,
+                                app_version: env.BUILD_TAG,
+                                react_app_artifact_path: "${env.WORKSPACE}/build/"
+                            ]
+                        )
+                    }
+
+                    env.DEPLOYED_COLOR = color
+                }
+            }
+        }
+
+        // ─── Integration Tests ─────────────────────────
+        stage('Integration Tests') {
+            when {
+                expression { params.ENVIRONMENT != 'dev' }
+            }
+            steps {
+                sh """
+                    npm run test:e2e -- \
+                        --env=${params.ENVIRONMENT} \
+                        --color=${env.DEPLOYED_COLOR}
+                """
+            }
+        }
+
+        // ─── Approval Gate (Production) ────────────────
+        stage('Production Approval') {
+            when {
+                expression { params.ENVIRONMENT == 'production' }
+            }
+            steps {
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    utils.waitForApproval('Production Traffic Switch', 60)
+                }
+            }
+        }
+
+        // ─── Switch Traffic ────────────────────────────
+        stage('Switch Traffic') {
+            when {
+                expression { params.SWITCH_TRAFFIC || params.ENVIRONMENT == 'dev' }
+            }
+            steps {
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    utils.ansibleDeploy(
+                        'blue-green-switch.yml',
+                        params.ENVIRONMENT,
+                        [
+                            app_name: env.APP_NAME,
+                            target_color: env.DEPLOYED_COLOR,
+                            listener_arn: env.LISTENER_ARN,
+                            blue_tg_arn: env.BLUE_TG_ARN,
+                            green_tg_arn: env.GREEN_TG_ARN
+                        ]
+                    )
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            script {
+                def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                utils.notifySlack('SUCCESS',
+                    "React App ${env.BUILD_TAG} deployed to ${params.ENVIRONMENT} (${env.DEPLOYED_COLOR})",
+                    env.SLACK_CHANNEL)
+            }
+        }
+        failure {
+            script {
+                def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                utils.notifySlack('FAILURE',
+                    "React App ${env.BUILD_TAG} deployment FAILED on ${params.ENVIRONMENT}",
+                    env.SLACK_CHANNEL)
+            }
+        }
+        always {
+            cleanWs()
+        }
+    }
+}

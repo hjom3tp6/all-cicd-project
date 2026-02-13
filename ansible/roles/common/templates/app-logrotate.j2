@@ -1,0 +1,18 @@
+# Application Log Rotation
+# Managed by Ansible
+
+/var/log/react-app/*.log
+/var/log/trading-app/*.log
+{
+    daily
+    missingok
+    rotate 30
+    compress
+    delaycompress
+    notifempty
+    create 0640 root root
+    sharedscripts
+    postrotate
+        /bin/systemctl reload rsyslog > /dev/null 2>&1 || true
+    endscript
+}

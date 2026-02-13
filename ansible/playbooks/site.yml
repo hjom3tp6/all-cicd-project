@@ -1,0 +1,30 @@
+---
+########################################
+# Site Playbook - Full Infrastructure Provisioning
+# Usage: ansible-playbook site.yml -i inventories/<env>/aws_ec2.yml
+########################################
+
+- name: Apply common base configuration to all hosts
+  hosts: all
+  become: yes
+  gather_facts: yes
+  roles:
+    - common
+
+- name: Configure React Frontend (Nginx)
+  hosts: app_react-frontend
+  become: yes
+  roles:
+    - nginx
+  tags:
+    - react
+    - frontend
+
+- name: Configure Trading System (Spring Boot)
+  hosts: app_trading-system
+  become: yes
+  roles:
+    - trading-app
+  tags:
+    - trading
+    - backend

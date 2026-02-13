@@ -1,0 +1,113 @@
+---
+########################################
+# Java Spring Boot Trading System Role
+########################################
+
+# ─── Java Installation ─────────────────────────────────
+- name: Install Amazon Corretto JDK 17
+  yum:
+    name: java-17-amazon-corretto-devel
+    state: present
+
+- name: Verify Java installation
+  command: java -version
+  register: java_version
+  changed_when: false
+
+- name: Display Java version
+  debug:
+    msg: "{{ java_version.stderr }}"
+
+# ─── Application User ─────────────────────────────────
+- name: Create trading-app service user
+  user:
+    name: trading-app
+    system: yes
+    shell: /sbin/nologin
+    home: /opt/trading-app
+    create_home: yes
+
+# ─── Application Directories ─────────────────────────
+- name: Create application directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: trading-app
+    group: trading-app
+    mode: '0755'
+  loop:
+    - /opt/trading-app
+    - /opt/trading-app/config
+    - /opt/trading-app/lib
+    - /var/log/trading-app
+    - /opt/trading-app/scripts
+
+# ─── Deploy Application JAR ──────────────────────────
+- name: Deploy Trading System JAR
+  copy:
+    src: "{{ trading_app_artifact_source | default('/tmp/trading-system.jar') }}"
+    dest: "{{ trading_app_jar_path }}"
+    owner: trading-app
+    group: trading-app
+    mode: '0644'
+  when: trading_app_artifact_source is defined
+  notify: restart trading-app
+
+# ─── Application Configuration ───────────────────────
+- name: Deploy application.yml
+  template:
+    src: application.yml.j2
+    dest: /opt/trading-app/config/application.yml
+    owner: trading-app
+    group: trading-app
+    mode: '0640'
+  notify: restart trading-app
+
+# ─── Systemd Service ─────────────────────────────────
+- name: Deploy systemd service file
+  template:
+    src: trading-app.service.j2
+    dest: /etc/systemd/system/trading-app.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - daemon reload
+    - restart trading-app
+
+# ─── Health Check Script ─────────────────────────────
+- name: Deploy health check script
+  template:
+    src: health-check.sh.j2
+    dest: /opt/trading-app/scripts/health-check.sh
+    owner: trading-app
+    group: trading-app
+    mode: '0755'
+
+# ─── Start Service ────────────────────────────────────
+- name: Enable and start trading-app
+  systemd:
+    name: trading-app
+    enabled: yes
+    state: started
+    daemon_reload: yes
+
+# ─── Smoke Tests ──────────────────────────────────────
+- name: Wait for application to start
+  wait_for:
+    port: "{{ trading_app_port }}"
+    timeout: 120
+    state: started
+
+- name: Verify actuator health endpoint
+  uri:
+    url: "http://localhost:{{ trading_app_management_port }}/actuator/health"
+    method: GET
+    status_code: 200
+  retries: 5
+  delay: 10
+  register: health_result
+
+- name: Display health status
+  debug:
+    msg: "Trading System Health: {{ health_result.json }}"

@@ -1,0 +1,45 @@
+---
+########################################
+# Staging Environment Group Variables
+########################################
+
+# General
+env: staging
+project_name: enterprise-cicd
+aws_region: ap-northeast-1
+
+# Nginx Configuration
+nginx_worker_processes: 4
+nginx_worker_connections: 2048
+nginx_client_max_body_size: "20m"
+nginx_ssl_enabled: true
+
+# React App
+react_app_port: 80
+react_app_build_dir: /opt/react-app/build
+react_app_log_level: info
+
+# Spring Boot Trading System
+trading_app_port: 8080
+trading_app_management_port: 8081
+trading_app_java_opts: "-Xms1024m -Xmx2048m -XX:+UseG1GC -XX:MaxGCPauseMillis=200"
+trading_app_spring_profiles: "staging"
+trading_app_log_level: INFO
+trading_app_jar_path: /opt/trading-app/trading-system.jar
+
+# Database
+db_host: "{{ vault_db_host }}"
+db_port: 3306
+db_name: enterprise_db
+db_username: "{{ vault_db_username }}"
+db_password: "{{ vault_db_password }}"
+
+# CloudWatch Agent
+cloudwatch_log_group_prefix: "/aws/ec2"
+cloudwatch_metrics_interval: 60
+
+# Security
+enable_selinux: true
+ssh_password_auth: false
+fail2ban_enabled: true
+fail2ban_maxretry: 3

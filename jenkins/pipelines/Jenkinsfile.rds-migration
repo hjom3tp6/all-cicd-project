@@ -1,0 +1,251 @@
+////////////////////////////////////////
+// Jenkinsfile - RDS Database Migration
+// Manual Approval Required for Production
+////////////////////////////////////////
+
+@Library('enterprise-cicd-library') _
+
+pipeline {
+    agent {
+        label 'docker-agent'
+    }
+
+    options {
+        timeout(time: 120, unit: 'MINUTES')
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '50'))
+        ansiColor('xterm')
+    }
+
+    environment {
+        APP_NAME      = 'rds-migration'
+        AWS_REGION    = 'ap-northeast-1'
+        SLACK_CHANNEL = '#database-operations'
+    }
+
+    parameters {
+        choice(
+            name: 'ENVIRONMENT',
+            choices: ['dev', 'staging', 'production'],
+            description: 'Target database environment'
+        )
+        string(
+            name: 'MIGRATION_VERSION',
+            defaultValue: '',
+            description: 'Migration version identifier (e.g., V2024.01.15__add_index)'
+        )
+        booleanParam(
+            name: 'DRY_RUN',
+            defaultValue: true,
+            description: 'Dry run mode - show SQL without executing'
+        )
+        booleanParam(
+            name: 'SKIP_BACKUP',
+            defaultValue: false,
+            description: 'Skip pre-migration snapshot (NOT recommended for production)'
+        )
+    }
+
+    stages {
+        // ─── Checkout ──────────────────────────────────
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    utils.notifySlack('STARTED',
+                        "RDS Migration → ${params.ENVIRONMENT} (dry_run=${params.DRY_RUN})",
+                        env.SLACK_CHANNEL)
+                }
+            }
+        }
+
+        // ─── Validate Migrations ───────────────────────
+        stage('Validate SQL') {
+            steps {
+                sh """
+                    echo "=== Validating migration SQL files ==="
+                    find migrations/ -name '*.sql' -type f | sort
+
+                    # Basic SQL syntax check
+                    for f in migrations/*.sql; do
+                        echo "Checking: \$f"
+                        # Check for dangerous statements in production
+                        if [ "${params.ENVIRONMENT}" = "production" ]; then
+                            if grep -iE 'DROP TABLE|TRUNCATE|DELETE FROM .* WHERE 1|DROP DATABASE' "\$f"; then
+                                echo "⚠️  WARNING: Destructive SQL found in \$f"
+                                echo "Review required before proceeding."
+                            fi
+                        fi
+                    done
+                """
+            }
+        }
+
+        // ─── Dry Run ───────────────────────────────────
+        stage('Dry Run') {
+            when {
+                expression { params.DRY_RUN }
+            }
+            steps {
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+
+                    withCredentials([
+                        string(credentialsId: "${params.ENVIRONMENT}-rds-host", variable: 'DB_HOST'),
+                        usernamePassword(
+                            credentialsId: "${params.ENVIRONMENT}-rds-credentials",
+                            usernameVariable: 'DB_USER',
+                            passwordVariable: 'DB_PASS'
+                        )
+                    ]) {
+                        utils.ansibleDeploy(
+                            'rds-migrate.yml',
+                            params.ENVIRONMENT,
+                            [
+                                dry_run: 'true',
+                                migration_version: params.MIGRATION_VERSION,
+                                migration_sql_path: "${env.WORKSPACE}/migrations"
+                            ]
+                        )
+                    }
+                }
+            }
+        }
+
+        // ─── DBA Review Gate ───────────────────────────
+        stage('DBA Review') {
+            when {
+                expression { !params.DRY_RUN }
+            }
+            steps {
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    notifySlack('APPROVAL_NEEDED',
+                        "🗃️ Database migration requires DBA review\n" +
+                        "Environment: ${params.ENVIRONMENT}\n" +
+                        "Migration: ${params.MIGRATION_VERSION}",
+                        env.SLACK_CHANNEL)
+
+                    timeout(time: 240, unit: 'MINUTES') {
+                        input(
+                            message: """
+                                Database Migration Approval Required
+                                
+                                Environment: ${params.ENVIRONMENT}
+                                Migration:   ${params.MIGRATION_VERSION}
+                                
+                                Please review the migration SQL and approve.
+                            """,
+                            ok: 'Approve Migration',
+                            submitter: 'dba-team,release-managers'
+                        )
+                    }
+                }
+            }
+        }
+
+        // ─── Pre-Migration Snapshot ────────────────────
+        stage('Pre-Migration Backup') {
+            when {
+                allOf {
+                    expression { !params.DRY_RUN }
+                    expression { !params.SKIP_BACKUP }
+                }
+            }
+            steps {
+                sh """
+                    SNAPSHOT_ID="pre-migration-${params.ENVIRONMENT}-\$(date +%s)"
+                    echo "Creating RDS snapshot: \${SNAPSHOT_ID}"
+
+                    aws rds create-db-snapshot \
+                        --db-instance-identifier enterprise-cicd-${params.ENVIRONMENT}-mysql \
+                        --db-snapshot-identifier \${SNAPSHOT_ID} \
+                        --region ${env.AWS_REGION}
+
+                    echo "Waiting for snapshot to complete..."
+                    aws rds wait db-snapshot-available \
+                        --db-snapshot-identifier \${SNAPSHOT_ID} \
+                        --region ${env.AWS_REGION}
+
+                    echo "✅ Snapshot complete: \${SNAPSHOT_ID}"
+                """
+            }
+        }
+
+        // ─── Execute Migration ─────────────────────────
+        stage('Execute Migration') {
+            when {
+                expression { !params.DRY_RUN }
+            }
+            steps {
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+
+                    withCredentials([
+                        string(credentialsId: "${params.ENVIRONMENT}-rds-host", variable: 'DB_HOST'),
+                        usernamePassword(
+                            credentialsId: "${params.ENVIRONMENT}-rds-credentials",
+                            usernameVariable: 'DB_USER',
+                            passwordVariable: 'DB_PASS'
+                        )
+                    ]) {
+                        utils.ansibleDeploy(
+                            'rds-migrate.yml',
+                            params.ENVIRONMENT,
+                            [
+                                dry_run: 'false',
+                                migration_version: params.MIGRATION_VERSION,
+                                migration_sql_path: "${env.WORKSPACE}/migrations"
+                            ]
+                        )
+                    }
+                }
+            }
+        }
+
+        // ─── Post-Migration Validation ─────────────────
+        stage('Validate') {
+            when {
+                expression { !params.DRY_RUN }
+            }
+            steps {
+                sh """
+                    echo "=== Post-migration validation ==="
+                    echo "Checking application connectivity to database..."
+
+                    # Verify trading system can still connect
+                    curl -sf http://trading-system.${params.ENVIRONMENT}.internal:8081/actuator/health || \
+                        echo "⚠️ Trading system health check failed - may need investigation"
+
+                    echo "=== Validation complete ==="
+                """
+            }
+        }
+    }
+
+    post {
+        success {
+            script {
+                def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                def mode = params.DRY_RUN ? "DRY RUN" : "EXECUTED"
+                utils.notifySlack('SUCCESS',
+                    "RDS Migration ${mode} on ${params.ENVIRONMENT} completed",
+                    env.SLACK_CHANNEL)
+            }
+        }
+        failure {
+            script {
+                def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                utils.notifySlack('FAILURE',
+                    "⚠️ RDS Migration FAILED on ${params.ENVIRONMENT}\n" +
+                    "Check snapshot for rollback!",
+                    env.SLACK_CHANNEL)
+            }
+        }
+        always {
+            cleanWs()
+        }
+    }
+}

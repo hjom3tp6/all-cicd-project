@@ -1,0 +1,61 @@
+########################################
+# Staging Environment Values Override
+# 近似 Production 組態，驗證用
+########################################
+
+replicaCount: 2
+
+app:
+  environment: staging
+  logLevel: INFO
+  workers: "2"
+  notificationBatchSize: "50"
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+
+resources:
+  requests:
+    cpu: 200m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+
+database:
+  externalSecret:
+    enabled: true
+    remoteSecretName: enterprise-cicd/staging/notification-service/db-credentials
+
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::role/enterprise-cicd-staging-notification-irsa
+
+ingress:
+  enabled: true
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+  hosts:
+    - host: notification.staging.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: staging-notification-tls
+      hosts:
+        - notification.staging.example.com
+
+metrics:
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+    namespace: monitoring

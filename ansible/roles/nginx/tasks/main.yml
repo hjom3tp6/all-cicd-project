@@ -1,0 +1,103 @@
+---
+########################################
+# Nginx Role - React App Frontend
+########################################
+
+- name: Install Nginx
+  yum:
+    name: nginx
+    state: present
+
+- name: Create React app directory
+  file:
+    path: "{{ react_app_build_dir }}"
+    state: directory
+    owner: nginx
+    group: nginx
+    mode: '0755'
+
+- name: Create Nginx log directory
+  file:
+    path: /var/log/nginx
+    state: directory
+    owner: nginx
+    group: nginx
+    mode: '0755'
+
+# ─── Nginx Main Configuration ────────────────────────
+- name: Deploy Nginx main configuration
+  template:
+    src: nginx.conf.j2
+    dest: /etc/nginx/nginx.conf
+    owner: root
+    group: root
+    mode: '0644'
+    validate: 'nginx -t -c %s'
+  notify: reload nginx
+
+# ─── React App Virtual Host ──────────────────────────
+- name: Deploy React app virtual host
+  template:
+    src: react-app.conf.j2
+    dest: /etc/nginx/conf.d/react-app.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: reload nginx
+
+# ─── Security Headers Configuration ──────────────────
+- name: Deploy security headers configuration
+  template:
+    src: security-headers.conf.j2
+    dest: /etc/nginx/conf.d/security-headers.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: reload nginx
+
+# ─── Deploy React App Build ──────────────────────────
+- name: Deploy React app build artifacts
+  synchronize:
+    src: "{{ react_app_artifact_path | default('/tmp/react-build/') }}"
+    dest: "{{ react_app_build_dir }}/"
+    delete: yes
+    recursive: yes
+  when: react_app_artifact_path is defined
+  notify: reload nginx
+
+# ─── Health Check Endpoint ────────────────────────────
+- name: Create health check endpoint
+  copy:
+    content: |
+      {
+        "status": "healthy",
+        "app": "react-frontend",
+        "environment": "{{ env }}",
+        "timestamp": "{{ ansible_date_time.iso8601 }}"
+      }
+    dest: "{{ react_app_build_dir }}/health"
+    owner: nginx
+    group: nginx
+    mode: '0644'
+
+# ─── Enable and Start Nginx ──────────────────────────
+- name: Enable and start Nginx
+  systemd:
+    name: nginx
+    enabled: yes
+    state: started
+
+# ─── Smoke Test ───────────────────────────────────────
+- name: Wait for Nginx to be ready
+  wait_for:
+    port: "{{ react_app_port }}"
+    timeout: 30
+    state: started
+
+- name: Verify health endpoint
+  uri:
+    url: "http://localhost:{{ react_app_port }}/health"
+    method: GET
+    status_code: 200
+  retries: 3
+  delay: 5

@@ -1,0 +1,170 @@
+---
+########################################
+# Deploy Notification Service to EKS via Helm
+# Usage:
+#   ansible-playbook playbooks/deploy-notification.yml \
+#     -e "env=production" \
+#     -e "app_version=1.0.0" \
+#     -e "docker_image=123456789012.dkr.ecr.ap-northeast-1.amazonaws.com/notification-service"
+########################################
+
+- name: "Deploy Notification Service to EKS (Helm)"
+  hosts: localhost
+  connection: local
+  gather_facts: no
+
+  vars:
+    namespace: notification-service
+    helm_chart_path: "{{ playbook_dir }}/../../kubernetes/charts/notification-service"
+    helm_release_name: notification-service
+    aws_region: "{{ aws_region | default('ap-northeast-1') }}"
+
+  pre_tasks:
+    - name: Validate required variables
+      assert:
+        that:
+          - env is defined
+          - app_version is defined
+          - docker_image is defined
+        fail_msg: "Required variables: env, app_version, docker_image"
+
+    - name: Display deployment information
+      debug:
+        msg: |
+          ╔══════════════════════════════════════════════════╗
+          ║  Notification Service (EKS) - Helm Deployment    ║
+          ║                                                  ║
+          ║  Version:   {{ app_version }}                     ║
+          ║  Image:     {{ docker_image }}:{{ app_version }}  ║
+          ║  Env:       {{ env }}                             ║
+          ║  Namespace: {{ namespace }}                       ║
+          ║  Chart:     {{ helm_chart_path | basename }}      ║
+          ║  Release:   {{ helm_release_name }}               ║
+          ╚══════════════════════════════════════════════════╝
+
+    - name: Update kubeconfig
+      command: >
+        aws eks update-kubeconfig
+        --name enterprise-cicd-{{ env }}-eks
+        --region {{ aws_region }}
+
+    - name: Create namespace if not exists
+      command: >
+        kubectl create namespace {{ namespace }} --dry-run=client -o yaml | kubectl apply -f -
+
+  tasks:
+    # ─── Helm Lint (Validate Chart) ──────────────────
+    - name: Lint Helm chart
+      command: >
+        helm lint {{ helm_chart_path }}
+        -f {{ helm_chart_path }}/values-{{ env }}.yaml
+        --set image.tag={{ app_version }}
+      register: lint_result
+
+    - name: Display lint result
+      debug:
+        msg: "{{ lint_result.stdout }}"
+
+    # ─── Helm Diff (Show Changes) ────────────────────
+    - name: Helm diff (preview changes)
+      command: >
+        helm diff upgrade {{ helm_release_name }}
+        {{ helm_chart_path }}
+        --namespace {{ namespace }}
+        -f {{ helm_chart_path }}/values-{{ env }}.yaml
+        --set image.repository={{ docker_image }}
+        --set image.tag={{ app_version }}
+        --allow-unreleased
+      register: diff_result
+      ignore_errors: yes
+
+    - name: Display diff
+      debug:
+        msg: "{{ diff_result.stdout | default('No existing release found (fresh install)') }}"
+
+    # ─── Helm Upgrade --Install ──────────────────────
+    - name: "Deploy via Helm upgrade --install"
+      command: >
+        helm upgrade --install {{ helm_release_name }}
+        {{ helm_chart_path }}
+        --namespace {{ namespace }}
+        -f {{ helm_chart_path }}/values-{{ env }}.yaml
+        --set image.repository={{ docker_image }}
+        --set image.tag={{ app_version }}
+        --set app.environment={{ env }}
+        --wait
+        --timeout 5m
+        --atomic
+        --cleanup-on-fail
+      register: helm_result
+
+    - name: Display Helm result
+      debug:
+        msg: "{{ helm_result.stdout }}"
+
+    # ─── Wait for Rollout ────────────────────────────
+    - name: Wait for deployment rollout
+      command: >
+        kubectl rollout status deployment/{{ helm_release_name }}
+        -n {{ namespace }}
+        --timeout=300s
+      register: rollout_status
+
+    - name: Display rollout status
+      debug:
+        msg: "{{ rollout_status.stdout }}"
+
+    # ─── Helm Test (Smoke Tests) ─────────────────────
+    - name: Run Helm tests
+      command: >
+        helm test {{ helm_release_name }}
+        --namespace {{ namespace }}
+        --timeout 2m
+      register: test_result
+      ignore_errors: yes
+
+    - name: Display test result
+      debug:
+        msg: "{{ test_result.stdout }}"
+
+    # ─── Health Check via Pod ────────────────────────
+    - name: Run health check via kubectl exec
+      command: >
+        kubectl exec -n {{ namespace }}
+        $(kubectl get pod -n {{ namespace }}
+          -l app.kubernetes.io/name=notification-service
+          -o jsonpath='{.items[0].metadata.name}')
+        -- curl -sf http://localhost:8000/health
+      retries: 5
+      delay: 10
+      register: health_result
+
+    - name: Display health check result
+      debug:
+        msg: "{{ health_result.stdout }}"
+
+    # ─── Deployment Summary ──────────────────────────
+    - name: Get release info
+      command: >
+        helm list --namespace {{ namespace }}
+        --filter {{ helm_release_name }}
+        -o yaml
+      register: release_info
+
+    - name: Deployment complete
+      debug:
+        msg: |
+          ══════════════════════════════════════════════════
+          ✅ NOTIFICATION SERVICE DEPLOYED SUCCESSFULLY
+          
+          Release:   {{ helm_release_name }}
+          Version:   {{ app_version }}
+          Namespace: {{ namespace }}
+          Env:       {{ env }}
+          Method:    Helm (--atomic, --wait)
+          
+          Commands:
+            helm status {{ helm_release_name }} -n {{ namespace }}
+            helm history {{ helm_release_name }} -n {{ namespace }}
+            helm rollback {{ helm_release_name }} -n {{ namespace }}
+          ══════════════════════════════════════════════════

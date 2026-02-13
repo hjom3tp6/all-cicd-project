@@ -1,0 +1,15 @@
+# Fail2Ban Configuration
+# Managed by Ansible
+
+[DEFAULT]
+bantime  = {{ fail2ban_bantime | default(600) }}
+findtime = 600
+maxretry = {{ fail2ban_maxretry | default(5) }}
+backend  = systemd
+
+[sshd]
+enabled = true
+port    = ssh
+filter  = sshd
+logpath = /var/log/secure
+maxretry = {{ fail2ban_maxretry | default(5) }}

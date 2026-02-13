@@ -1,0 +1,50 @@
+# React App Virtual Host Configuration
+# Managed by Ansible
+
+server {
+    listen {{ react_app_port }};
+    server_name _;
+
+    root {{ react_app_build_dir }};
+    index index.html;
+
+    # Security Headers (included from separate file)
+    include /etc/nginx/conf.d/security-headers.conf;
+
+    # React SPA - route all requests to index.html
+    location / {
+        try_files $uri $uri/ /index.html;
+
+        # Cache static assets aggressively
+        location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
+            expires 1y;
+            add_header Cache-Control "public, immutable";
+            access_log off;
+        }
+    }
+
+    # Health check endpoint
+    location /health {
+        access_log off;
+        default_type application/json;
+        try_files /health =404;
+    }
+
+    # Block access to hidden files
+    location ~ /\. {
+        deny all;
+        access_log off;
+        log_not_found off;
+    }
+
+    # Custom error pages
+    error_page 404 /index.html;
+    error_page 500 502 503 504 /50x.html;
+    location = /50x.html {
+        root /usr/share/nginx/html;
+    }
+
+    # Logging
+    access_log /var/log/nginx/react-app-access.log main;
+    error_log  /var/log/nginx/react-app-error.log warn;
+}

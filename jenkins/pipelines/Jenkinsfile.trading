@@ -1,0 +1,300 @@
+////////////////////////////////////////
+// Jenkinsfile - Trading System (Spring Boot) CI/CD
+// Blue-Green Deployment with Safety Gates
+////////////////////////////////////////
+
+@Library('enterprise-cicd-library') _
+
+pipeline {
+    agent {
+        label 'docker-agent'
+    }
+
+    options {
+        timeout(time: 90, unit: 'MINUTES')
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+        ansiColor('xterm')
+    }
+
+    environment {
+        APP_NAME        = 'trading-system'
+        AWS_REGION      = 'ap-northeast-1'
+        JAVA_HOME       = tool('JDK-17')
+        MAVEN_HOME      = tool('Maven-3.9')
+        PATH            = "${env.JAVA_HOME}/bin:${env.MAVEN_HOME}/bin:${env.PATH}"
+        SLACK_CHANNEL   = '#trading-deployments'
+    }
+
+    parameters {
+        choice(
+            name: 'ENVIRONMENT',
+            choices: ['dev', 'staging', 'production'],
+            description: 'Target deployment environment'
+        )
+        choice(
+            name: 'DEPLOYMENT_COLOR',
+            choices: ['auto', 'blue', 'green'],
+            description: 'Deployment color'
+        )
+        booleanParam(
+            name: 'RUN_PERFORMANCE_TESTS',
+            defaultValue: false,
+            description: 'Run performance/load tests (staging only)'
+        )
+        booleanParam(
+            name: 'SWITCH_TRAFFIC',
+            defaultValue: false,
+            description: 'Auto-switch traffic after deployment'
+        )
+    }
+
+    stages {
+        // ─── Checkout ──────────────────────────────────
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    env.APP_VERSION = sh(
+                        script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout",
+                        returnStdout: true
+                    ).trim()
+                    env.GIT_COMMIT_SHORT = sh(
+                        script: 'git rev-parse --short HEAD',
+                        returnStdout: true
+                    ).trim()
+                    env.BUILD_TAG = "${env.APP_VERSION}-${env.GIT_COMMIT_SHORT}"
+
+                    utils.notifySlack('STARTED',
+                        "Trading System ${env.BUILD_TAG} → ${params.ENVIRONMENT}",
+                        env.SLACK_CHANNEL)
+                }
+            }
+        }
+
+        // ─── Compile ───────────────────────────────────
+        stage('Compile') {
+            steps {
+                sh 'mvn clean compile -DskipTests'
+            }
+        }
+
+        // ─── Unit Tests ────────────────────────────────
+        stage('Unit Tests') {
+            steps {
+                sh 'mvn test -Dspring.profiles.active=test'
+            }
+            post {
+                always {
+                    junit '**/target/surefire-reports/*.xml'
+                    jacoco(
+                        execPattern: '**/target/jacoco.exec',
+                        classPattern: '**/target/classes',
+                        sourcePattern: '**/src/main/java',
+                        exclusionPattern: '**/test/**'
+                    )
+                }
+            }
+        }
+
+        // ─── Integration Tests ─────────────────────────
+        stage('Integration Tests') {
+            when {
+                expression { params.ENVIRONMENT != 'dev' }
+            }
+            steps {
+                sh 'mvn verify -P integration-test -Dspring.profiles.active=test'
+            }
+            post {
+                always {
+                    junit '**/target/failsafe-reports/*.xml'
+                }
+            }
+        }
+
+        // ─── Security Scan ─────────────────────────────
+        stage('Security Scan') {
+            parallel {
+                stage('OWASP Dependency Check') {
+                    steps {
+                        sh 'mvn org.owasp:dependency-check-maven:check -DfailBuildOnCVSS=7'
+                    }
+                    post {
+                        always {
+                            publishHTML(target: [
+                                reportDir: 'target',
+                                reportFiles: 'dependency-check-report.html',
+                                reportName: 'OWASP Dependency Check'
+                            ])
+                        }
+                    }
+                }
+                stage('SpotBugs') {
+                    steps {
+                        sh 'mvn spotbugs:check || true'
+                    }
+                }
+            }
+        }
+
+        // ─── Build JAR ─────────────────────────────────
+        stage('Package') {
+            steps {
+                sh "mvn package -DskipTests -Drevision=${env.BUILD_TAG}"
+            }
+            post {
+                success {
+                    archiveArtifacts(
+                        artifacts: 'target/*.jar',
+                        fingerprint: true
+                    )
+                }
+            }
+        }
+
+        // ─── SonarQube Analysis ────────────────────────
+        stage('SonarQube') {
+            when {
+                expression { params.ENVIRONMENT != 'dev' }
+            }
+            steps {
+                withSonarQubeEnv('enterprise-sonarqube') {
+                    sh """
+                        mvn sonar:sonar \
+                            -Dsonar.projectVersion=${env.BUILD_TAG} \
+                            -Dsonar.branch.name=${env.BRANCH_NAME}
+                    """
+                }
+            }
+        }
+
+        // ─── Quality Gate ──────────────────────────────
+        stage('Quality Gate') {
+            when {
+                expression { params.ENVIRONMENT != 'dev' }
+            }
+            steps {
+                timeout(time: 10, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                }
+            }
+        }
+
+        // ─── Deploy ────────────────────────────────────
+        stage('Deploy') {
+            steps {
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    def color = params.DEPLOYMENT_COLOR == 'auto' ?
+                        utils.getStandbyColor('blue') : params.DEPLOYMENT_COLOR
+
+                    withCredentials([
+                        sshUserPrivateKey(
+                            credentialsId: "${params.ENVIRONMENT}-ssh-key",
+                            keyFileVariable: 'SSH_KEY'
+                        )
+                    ]) {
+                        utils.ansibleDeploy(
+                            'deploy-trading.yml',
+                            params.ENVIRONMENT,
+                            [
+                                deployment_color: color,
+                                app_version: env.BUILD_TAG,
+                                trading_app_artifact_source: "${env.WORKSPACE}/target/trading-system-${env.APP_VERSION}.jar"
+                            ]
+                        )
+                    }
+
+                    env.DEPLOYED_COLOR = color
+                }
+            }
+        }
+
+        // ─── Performance Tests ─────────────────────────
+        stage('Performance Tests') {
+            when {
+                allOf {
+                    expression { params.RUN_PERFORMANCE_TESTS }
+                    expression { params.ENVIRONMENT == 'staging' }
+                }
+            }
+            steps {
+                sh """
+                    jmeter -n \
+                        -t tests/performance/trading-load-test.jmx \
+                        -l results/jmeter-results.jtl \
+                        -e -o results/jmeter-report/
+                """
+            }
+            post {
+                always {
+                    perfReport(
+                        sourceDataFiles: 'results/jmeter-results.jtl',
+                        errorFailedThreshold: 5,
+                        errorUnstableThreshold: 3
+                    )
+                }
+            }
+        }
+
+        // ─── Production Approval ───────────────────────
+        stage('Production Approval') {
+            when {
+                expression { params.ENVIRONMENT == 'production' }
+            }
+            steps {
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    utils.waitForApproval('Trading System Production Switch', 120)
+                }
+            }
+        }
+
+        // ─── Switch Traffic ────────────────────────────
+        stage('Switch Traffic') {
+            when {
+                expression { params.SWITCH_TRAFFIC || params.ENVIRONMENT == 'dev' }
+            }
+            steps {
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    utils.ansibleDeploy(
+                        'blue-green-switch.yml',
+                        params.ENVIRONMENT,
+                        [
+                            app_name: env.APP_NAME,
+                            target_color: env.DEPLOYED_COLOR,
+                            listener_arn: env.LISTENER_ARN,
+                            blue_tg_arn: env.BLUE_TG_ARN,
+                            green_tg_arn: env.GREEN_TG_ARN
+                        ]
+                    )
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            script {
+                def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                utils.notifySlack('SUCCESS',
+                    "Trading System ${env.BUILD_TAG} → ${params.ENVIRONMENT} (${env.DEPLOYED_COLOR})",
+                    env.SLACK_CHANNEL)
+            }
+        }
+        failure {
+            script {
+                def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                utils.notifySlack('FAILURE',
+                    "Trading System ${env.BUILD_TAG} FAILED on ${params.ENVIRONMENT}",
+                    env.SLACK_CHANNEL)
+            }
+        }
+        always {
+            cleanWs()
+        }
+    }
+}

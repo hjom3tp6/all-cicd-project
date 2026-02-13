@@ -1,0 +1,116 @@
+########################################
+# Production Environment Values Override
+# 完整企業級設定：高可用、安全強化
+########################################
+
+replicaCount: 3
+
+app:
+  environment: production
+  logLevel: WARNING
+  workers: "4"
+  notificationBatchSize: "100"
+
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 60
+  targetMemoryUtilizationPercentage: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+        - type: Percent
+          value: 50      # 生產環境較保守的上擴
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 600    # 10 分鐘穩定窗口 防止抖動
+      policies:
+        - type: Percent
+          value: 10
+          periodSeconds: 120
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    cpu: 1000m
+    memory: 1Gi
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: "50%"    # 至少 50% Pod 在線
+
+networkPolicy:
+  enabled: true
+
+database:
+  externalSecret:
+    enabled: true
+    refreshInterval: 30m    # 生產環境更頻繁同步
+    remoteSecretName: enterprise-cicd/production/notification-service/db-credentials
+
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::role/enterprise-cicd-production-notification-irsa
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    nginx.ingress.kubernetes.io/rate-limit: "100"
+    nginx.ingress.kubernetes.io/rate-limit-window: "1m"
+  hosts:
+    - host: notification.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: production-notification-tls
+      hosts:
+        - notification.example.com
+
+# 生產環境節點選擇器
+nodeSelector:
+  node-role: application
+  environment: production
+
+# 容忍生產環境 taint
+tolerations:
+  - key: environment
+    operator: Equal
+    value: production
+    effect: NoSchedule
+
+# 強化 Anti-Affinity（跨 AZ 分散）
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector:
+          matchExpressions:
+            - key: app.kubernetes.io/name
+              operator: In
+              values:
+                - notification-service
+        topologyKey: topology.kubernetes.io/zone
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - notification-service
+          topologyKey: kubernetes.io/hostname
+
+metrics:
+  serviceMonitor:
+    enabled: true
+    interval: 15s         # 生產環境更高頻率採集
+    namespace: monitoring

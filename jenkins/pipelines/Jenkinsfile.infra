@@ -1,0 +1,230 @@
+////////////////////////////////////////
+// Jenkinsfile - Infrastructure Pipeline (Terraform)
+// GitOps-driven Infrastructure Changes
+////////////////////////////////////////
+
+@Library('enterprise-cicd-library') _
+
+pipeline {
+    agent {
+        label 'terraform-agent'
+    }
+
+    options {
+        timeout(time: 120, unit: 'MINUTES')
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '50'))
+        ansiColor('xterm')
+    }
+
+    environment {
+        TF_IN_AUTOMATION = 'true'
+        TF_INPUT         = 'false'
+        AWS_REGION       = 'ap-northeast-1'
+        SLACK_CHANNEL    = '#infrastructure'
+    }
+
+    parameters {
+        choice(
+            name: 'ENVIRONMENT',
+            choices: ['dev', 'staging', 'production'],
+            description: 'Target infrastructure environment'
+        )
+        choice(
+            name: 'ACTION',
+            choices: ['plan', 'apply', 'destroy'],
+            description: 'Terraform action to perform'
+        )
+        booleanParam(
+            name: 'AUTO_APPROVE',
+            defaultValue: false,
+            description: 'Auto-approve apply (dev/staging only, NEVER production)'
+        )
+    }
+
+    stages {
+        // ─── Checkout ──────────────────────────────────
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    utils.notifySlack('STARTED',
+                        "Terraform ${params.ACTION} → ${params.ENVIRONMENT}",
+                        env.SLACK_CHANNEL)
+                }
+            }
+        }
+
+        // ─── Terraform Validate ────────────────────────
+        stage('Validate') {
+            steps {
+                dir('terraform') {
+                    sh """
+                        terraform init \
+                            -backend-config=environments/${params.ENVIRONMENT}/backend.hcl \
+                            -reconfigure
+
+                        terraform validate
+                        terraform fmt -check -recursive
+                    """
+                }
+            }
+        }
+
+        // ─── Security Scan (tfsec/checkov) ─────────────
+        stage('Security Scan') {
+            parallel {
+                stage('tfsec') {
+                    steps {
+                        dir('terraform') {
+                            sh 'tfsec . --format=junit --out=tfsec-report.xml || true'
+                        }
+                    }
+                    post {
+                        always {
+                            junit allowEmptyResults: true, testResults: 'terraform/tfsec-report.xml'
+                        }
+                    }
+                }
+                stage('checkov') {
+                    steps {
+                        dir('terraform') {
+                            sh 'checkov -d . --output=junitxml --output-file-path=. || true'
+                        }
+                    }
+                }
+            }
+        }
+
+        // ─── Terraform Plan ────────────────────────────
+        stage('Plan') {
+            steps {
+                dir('terraform') {
+                    sh """
+                        terraform plan \
+                            -var-file=environments/${params.ENVIRONMENT}/terraform.tfvars \
+                            -out=tfplan \
+                            -detailed-exitcode \
+                            -input=false \
+                        || true
+                    """
+
+                    // Show plan summary
+                    sh 'terraform show -no-color tfplan > plan-output.txt'
+                    archiveArtifacts artifacts: 'plan-output.txt'
+                }
+            }
+        }
+
+        // ─── Cost Estimation ───────────────────────────
+        stage('Cost Estimation') {
+            when {
+                expression { params.ACTION != 'destroy' }
+            }
+            steps {
+                dir('terraform') {
+                    sh 'infracost breakdown --path=. --terraform-var-file=environments/${params.ENVIRONMENT}/terraform.tfvars || true'
+                }
+            }
+        }
+
+        // ─── Manual Approval ───────────────────────────
+        stage('Approval') {
+            when {
+                allOf {
+                    expression { params.ACTION == 'apply' || params.ACTION == 'destroy' }
+                    not {
+                        allOf {
+                            expression { params.AUTO_APPROVE }
+                            expression { params.ENVIRONMENT != 'production' }
+                        }
+                    }
+                }
+            }
+            steps {
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    def action = params.ACTION == 'destroy' ? '⚠️ DESTROY' : 'Apply'
+                    utils.waitForApproval(
+                        "${action} Infrastructure on ${params.ENVIRONMENT}",
+                        params.ENVIRONMENT == 'production' ? 120 : 30
+                    )
+                }
+            }
+        }
+
+        // ─── Terraform Apply/Destroy ───────────────────
+        stage('Execute') {
+            when {
+                expression { params.ACTION == 'apply' || params.ACTION == 'destroy' }
+            }
+            steps {
+                dir('terraform') {
+                    script {
+                        if (params.ACTION == 'apply') {
+                            sh 'terraform apply -auto-approve tfplan'
+                        } else if (params.ACTION == 'destroy') {
+                            sh """
+                                terraform destroy \
+                                    -var-file=environments/${params.ENVIRONMENT}/terraform.tfvars \
+                                    -auto-approve
+                            """
+                        }
+
+                        // Capture outputs
+                        sh 'terraform output -json > tf-outputs.json'
+                        archiveArtifacts artifacts: 'tf-outputs.json'
+                    }
+                }
+            }
+        }
+
+        // ─── Post-Apply Validation ─────────────────────
+        stage('Validate Infrastructure') {
+            when {
+                expression { params.ACTION == 'apply' }
+            }
+            steps {
+                sh """
+                    echo "=== Validating infrastructure ==="
+
+                    # Check VPC
+                    aws ec2 describe-vpcs \
+                        --filters Name=tag:Environment,Values=${params.ENVIRONMENT} \
+                        --query 'Vpcs[0].State' --output text
+
+                    # Check ALB
+                    aws elbv2 describe-load-balancers \
+                        --names enterprise-cicd-${params.ENVIRONMENT}-alb \
+                        --query 'LoadBalancers[0].State.Code' --output text || true
+
+                    echo "=== Infrastructure validation complete ==="
+                """
+            }
+        }
+    }
+
+    post {
+        success {
+            script {
+                def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                utils.notifySlack('SUCCESS',
+                    "Terraform ${params.ACTION} on ${params.ENVIRONMENT} completed",
+                    env.SLACK_CHANNEL)
+            }
+        }
+        failure {
+            script {
+                def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                utils.notifySlack('FAILURE',
+                    "Terraform ${params.ACTION} on ${params.ENVIRONMENT} FAILED",
+                    env.SLACK_CHANNEL)
+            }
+        }
+        always {
+            cleanWs()
+        }
+    }
+}

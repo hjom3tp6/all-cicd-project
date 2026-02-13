@@ -1,0 +1,162 @@
+---
+########################################
+# RDS Database Migration Playbook
+# ⚠️ MANUAL APPROVAL REQUIRED FOR PRODUCTION
+#
+# Usage:
+#   ansible-playbook playbooks/rds-migrate.yml \
+#     -e "env=production" \
+#     -e "migration_version=V2024.01.15__add_trading_index" \
+#     -e "migration_sql_path=/path/to/migrations/" \
+#     -e "dry_run=true"
+########################################
+
+- name: "RDS Database Migration - {{ env }}"
+  hosts: localhost
+  connection: local
+  gather_facts: no
+
+  vars:
+    rds_endpoint: "{{ vault_db_host }}"
+    rds_port: "{{ db_port | default(3306) }}"
+    rds_database: "{{ db_name | default('enterprise_db') }}"
+    rds_username: "{{ vault_db_username }}"
+    rds_password: "{{ vault_db_password }}"
+    migration_dir: "{{ migration_sql_path | default('migrations/') }}"
+    backup_before_migrate: true
+    dry_run: "{{ dry_run | default('true') }}"
+
+  pre_tasks:
+    - name: Display migration information
+      debug:
+        msg: |
+          ╔══════════════════════════════════════════════════╗
+          ║  🗃️  RDS DATABASE MIGRATION                      ║
+          ║                                                  ║
+          ║  Environment: {{ env }}                           ║
+          ║  Database:    {{ rds_database }}                  ║
+          ║  Migration:   {{ migration_version | default('ALL') }}║
+          ║  Dry Run:     {{ dry_run }}                       ║
+          ║                                                  ║
+          ║  ⚠️  PRODUCTION REQUIRES MANUAL APPROVAL          ║
+          ╚══════════════════════════════════════════════════╝
+
+    # ─── PRODUCTION GATE ────────────────────────────
+    - name: "🛑 PRODUCTION MANUAL APPROVAL GATE"
+      pause:
+        prompt: |
+          ⚠️  PRODUCTION DATABASE MIGRATION ⚠️
+          
+          You are about to modify the PRODUCTION database.
+          Migration: {{ migration_version | default('all pending') }}
+          Database:  {{ rds_database }}
+          
+          Type 'YES-EXECUTE-MIGRATION' to proceed:
+      register: approval
+      when: env == "production" and dry_run != "true"
+
+    - name: Validate approval
+      assert:
+        that:
+          - approval.user_input == "YES-EXECUTE-MIGRATION"
+        fail_msg: "❌ Migration aborted - approval not granted"
+      when: env == "production" and dry_run != "true"
+
+  tasks:
+    # ─── Pre-Migration Backup ────────────────────────
+    - name: Create RDS snapshot before migration
+      command: >
+        aws rds create-db-snapshot
+        --db-instance-identifier enterprise-cicd-{{ env }}-mysql
+        --db-snapshot-identifier pre-migration-{{ env }}-{{ ansible_date_time.epoch }}
+        --region {{ aws_region | default('ap-northeast-1') }}
+      when: backup_before_migrate and dry_run != "true"
+      register: snapshot_result
+
+    - name: Wait for snapshot to complete
+      command: >
+        aws rds wait db-snapshot-available
+        --db-snapshot-identifier pre-migration-{{ env }}-{{ ansible_date_time.epoch }}
+        --region {{ aws_region | default('ap-northeast-1') }}
+      when: backup_before_migrate and dry_run != "true"
+      async: 1800
+      poll: 30
+
+    # ─── Find Migration Files ───────────────────────
+    - name: Find migration SQL files
+      find:
+        paths: "{{ migration_dir }}"
+        patterns: "*.sql"
+        file_type: file
+      register: migration_files
+
+    - name: Sort migration files
+      set_fact:
+        sorted_migrations: "{{ migration_files.files | sort(attribute='path') }}"
+
+    - name: Display migrations to execute
+      debug:
+        msg: "Migration file: {{ item.path | basename }}"
+      loop: "{{ sorted_migrations }}"
+
+    # ─── Dry Run Mode ────────────────────────────────
+    - name: "DRY RUN - Show SQL to be executed"
+      command: "cat {{ item.path }}"
+      loop: "{{ sorted_migrations }}"
+      register: sql_contents
+      when: dry_run == "true"
+
+    - name: Display dry run SQL
+      debug:
+        msg: "{{ item.stdout }}"
+      loop: "{{ sql_contents.results }}"
+      when: dry_run == "true"
+
+    # ─── Execute Migrations ─────────────────────────
+    - name: Execute migration SQL files
+      command: >
+        mysql -h {{ rds_endpoint }}
+        -P {{ rds_port }}
+        -u {{ rds_username }}
+        -p'{{ rds_password }}'
+        {{ rds_database }}
+        < {{ item.path }}
+      loop: "{{ sorted_migrations }}"
+      when: dry_run != "true"
+      register: migration_results
+      no_log: true  # Hide credentials from logs
+
+    # ─── Post-Migration Validation ──────────────────
+    - name: Verify migration status
+      command: >
+        mysql -h {{ rds_endpoint }}
+        -P {{ rds_port }}
+        -u {{ rds_username }}
+        -p'{{ rds_password }}'
+        {{ rds_database }}
+        -e "SELECT version, description, installed_on FROM schema_migrations ORDER BY installed_on DESC LIMIT 5;"
+      when: dry_run != "true"
+      register: migration_status
+      no_log: true
+
+    - name: Display migration results
+      debug:
+        msg: |
+          ══════════════════════════════════════════════
+          ✅ DATABASE MIGRATION COMPLETE
+          Environment: {{ env }}
+          Files:       {{ sorted_migrations | length }} migrations executed
+          Snapshot:    pre-migration-{{ env }}-{{ ansible_date_time.epoch }}
+          ══════════════════════════════════════════════
+      when: dry_run != "true"
+
+    - name: Display dry run summary
+      debug:
+        msg: |
+          ══════════════════════════════════════════════
+          🔍 DRY RUN COMPLETE
+          Environment: {{ env }}
+          Files:       {{ sorted_migrations | length }} migrations found
+          Run with -e "dry_run=false" to execute
+          ══════════════════════════════════════════════
+      when: dry_run == "true"

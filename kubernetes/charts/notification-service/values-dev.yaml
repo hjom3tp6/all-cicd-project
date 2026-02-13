@@ -1,0 +1,52 @@
+########################################
+# Dev Environment Values Override
+# 成本最佳化，除錯模式開啟
+########################################
+
+replicaCount: 1
+
+app:
+  environment: dev
+  logLevel: DEBUG
+  workers: "1"
+  notificationBatchSize: "5"
+
+autoscaling:
+  enabled: false  # Dev 不需要自動伸縮
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 250m
+    memory: 256Mi
+
+podDisruptionBudget:
+  enabled: false  # Dev 不需要 PDB
+
+networkPolicy:
+  enabled: false  # Dev 放寬網路限制方便除錯
+
+database:
+  externalSecret:
+    enabled: false  # Dev 直接注入
+    remoteSecretName: enterprise-cicd/dev/notification-service/db-credentials
+
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::role/enterprise-cicd-dev-notification-irsa
+
+ingress:
+  enabled: true
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "false"
+  hosts:
+    - host: notification.dev.internal
+      paths:
+        - path: /
+          pathType: Prefix
+
+metrics:
+  serviceMonitor:
+    enabled: false

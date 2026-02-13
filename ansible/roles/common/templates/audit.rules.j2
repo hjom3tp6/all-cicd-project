@@ -1,0 +1,32 @@
+# Enterprise Audit Rules
+# Managed by Ansible
+
+# Delete all previous rules
+-D
+
+# Buffer Size
+-b 8192
+
+# Failure Mode (1=printk, 2=panic)
+-f 1
+
+# Monitor file changes in sensitive directories
+-w /etc/passwd -p wa -k identity
+-w /etc/group -p wa -k identity
+-w /etc/shadow -p wa -k identity
+-w /etc/sudoers -p wa -k sudoers
+-w /etc/ssh/sshd_config -p wa -k sshd_config
+
+# Monitor privilege escalation
+-a always,exit -F arch=b64 -S setuid -S setgid -k privilege_escalation
+
+# Monitor network configuration changes
+-w /etc/sysconfig/network -p wa -k network_config
+-w /etc/hosts -p wa -k hosts
+
+# Monitor application directories
+-w /opt/react-app/ -p wa -k react_app_changes
+-w /opt/trading-app/ -p wa -k trading_app_changes
+
+# Make the configuration immutable (requires reboot to change)
+-e 2
