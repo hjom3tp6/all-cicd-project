@@ -38,8 +38,8 @@ retry_files_enabled = False
 host_key_checking = False       # 自動信任新機器的 SSH fingerprint
 timeout           = 30
 forks             = 20          # 同時操作 20 台機器
-log_path          = /var/log/ansible/ansible.log
-vault_password_file = ~/.ansible/vault_password
+
+# log_path（選用）：建議由環境變數 `ANSIBLE_LOG_PATH` 在 CI/本機指定，避免寫入權限問題或產生 repo 內 log 檔
 
 # Performance
 pipelining        = True        # 減少 SSH 連線次數
@@ -61,7 +61,7 @@ enable_plugins = aws_ec2, host_list, auto
 1. **`forks = 20`**：同時對 20 台機器下指令。如果你有 100 台機器，就分 5 批。
 2. **`pipelining = True`**：把多個 SSH 命令打包成一次連線。大幅加速。
 3. **`gathering = smart`**：Ansible 預設會在每次執行時收集目標機器的資訊（CPU、記憶體、OS 版本等）。`smart` 代表只在快取過期時才重新收集。
-4. **`vault_password_file`**：Ansible Vault 的密碼檔路徑。所有敏感資料（密碼、API Key）都用 Vault 加密。
+4. **Vault 密碼檔**：不建議在 `ansible.cfg` 內硬編 `vault_password_file`（容易造成本機/CI 不可攜）。需要解密時再用 `--vault-password-file` 由 CI 或本機提供。
 
 ---
 

@@ -212,6 +212,54 @@ pipeline {
             }
         }
 
+        // ─── Resolve ALB Configuration ─────────────────
+        stage('Resolve ALB Config') {
+            when {
+                expression { params.SWITCH_TRAFFIC || params.ENVIRONMENT == 'dev' }
+            }
+            steps {
+                script {
+                    env.LISTENER_ARN = sh(
+                        script: """
+                            aws elbv2 describe-listeners \
+                                --load-balancer-arn \$(aws elbv2 describe-load-balancers \
+                                    --names enterprise-cicd-${params.ENVIRONMENT}-alb \
+                                    --query 'LoadBalancers[0].LoadBalancerArn' --output text \
+                                    --region ${env.AWS_REGION}) \
+                                --query 'Listeners[?Port==\`443\`].ListenerArn | [0]' \
+                                --output text \
+                                --region ${env.AWS_REGION}
+                        """,
+                        returnStdout: true
+                    ).trim()
+
+                    env.BLUE_TG_ARN = sh(
+                        script: """
+                            aws elbv2 describe-target-groups \
+                                --names enterprise-cicd-${params.ENVIRONMENT}-trading-blue \
+                                --query 'TargetGroups[0].TargetGroupArn' --output text \
+                                --region ${env.AWS_REGION}
+                        """,
+                        returnStdout: true
+                    ).trim()
+
+                    env.GREEN_TG_ARN = sh(
+                        script: """
+                            aws elbv2 describe-target-groups \
+                                --names enterprise-cicd-${params.ENVIRONMENT}-trading-green \
+                                --query 'TargetGroups[0].TargetGroupArn' --output text \
+                                --region ${env.AWS_REGION}
+                        """,
+                        returnStdout: true
+                    ).trim()
+
+                    echo "Listener ARN: ${env.LISTENER_ARN}"
+                    echo "Blue TG ARN:  ${env.BLUE_TG_ARN}"
+                    echo "Green TG ARN: ${env.GREEN_TG_ARN}"
+                }
+            }
+        }
+
         // ─── Performance Tests ─────────────────────────
         stage('Performance Tests') {
             when {

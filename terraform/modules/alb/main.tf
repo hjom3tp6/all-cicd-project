@@ -7,9 +7,15 @@ variable "project_name" { type = string }
 variable "environment" { type = string }
 variable "vpc_id" { type = string }
 variable "public_subnet_ids" { type = list(string) }
-variable "ssl_certificate_arn" { type = string; default = "" }
+variable "ssl_certificate_arn" {
+  type    = string
+  default = ""
+}
 variable "alb_security_group_id" { type = string }
-variable "enable_waf" { type = bool; default = true }
+variable "enable_waf" {
+  type    = bool
+  default = true
+}
 variable "react_app_config" {
   type = object({
     health_check_path = string
@@ -22,7 +28,10 @@ variable "trading_app_config" {
     port              = number
   })
 }
-variable "tags" { type = map(string); default = {} }
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
 
 locals {
   name_prefix = "${var.project_name}-${var.environment}"

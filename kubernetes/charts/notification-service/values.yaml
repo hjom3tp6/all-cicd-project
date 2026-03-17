@@ -36,16 +36,16 @@ autoscaling:
 service:
   type: ClusterIP
   port: 80
-  targetPort: 8000
+  targetPort: 8080
 
 # ─── Application Configuration ──────────────────────
 app:
-  port: 8000
+  port: 8080
   environment: staging
   logLevel: INFO
-  workers: "2"
   maxRetries: "3"
   notificationBatchSize: "10"
+  processIntervalMs: "5000"
 
 # ─── Database Credentials (External Secret) ─────────
 database:
@@ -71,31 +71,31 @@ aws:
 resources:
   requests:
     cpu: 200m
-    memory: 256Mi
+    memory: 384Mi
   limits:
     cpu: 500m
-    memory: 512Mi
+    memory: 768Mi
 
-# ─── Health Checks ───────────────────────────────────
+# ─── Health Checks (Spring Boot Actuator) ────────────
 probes:
   liveness:
-    path: /health
-    port: 8000
-    initialDelaySeconds: 15
+    path: /actuator/health/liveness
+    port: 8080
+    initialDelaySeconds: 30
     periodSeconds: 10
     timeoutSeconds: 5
     failureThreshold: 3
   readiness:
-    path: /ready
-    port: 8000
-    initialDelaySeconds: 10
+    path: /actuator/health/readiness
+    port: 8080
+    initialDelaySeconds: 20
     periodSeconds: 5
     timeoutSeconds: 3
     failureThreshold: 3
   startup:
-    path: /health
-    port: 8000
-    initialDelaySeconds: 5
+    path: /actuator/health
+    port: 8080
+    initialDelaySeconds: 10
     periodSeconds: 5
     failureThreshold: 30
 
@@ -135,14 +135,14 @@ networkPolicy:
               name: ingress-nginx
       ports:
         - protocol: TCP
-          port: 8000
+          port: 8080
     - from:
         - namespaceSelector:
             matchLabels:
               name: monitoring
       ports:
         - protocol: TCP
-          port: 8000
+          port: 8080
   egress:
     - ports:
         - protocol: TCP
@@ -194,8 +194,8 @@ strategy:
 # ─── Prometheus Monitoring ────────────────────────────
 metrics:
   enabled: true
-  port: 8000
-  path: /metrics
+  port: 8080
+  path: /actuator/prometheus
   serviceMonitor:
     enabled: false
     interval: 30s

@@ -41,7 +41,7 @@ rds_engine_version          = "8.0.35"
 rds_allocated_storage       = 200
 rds_max_allocated_storage   = 1000
 rds_multi_az                = true
-rds_backup_retention_period = 35  # Max retention
+rds_backup_retention_period = 35 # Max retention
 rds_deletion_protection     = true
 
 # ─── Security (all features enabled) ─────────────────
@@ -59,7 +59,7 @@ alarm_sns_topic_arn           = ""  # Replace with PagerDuty/OpsGenie SNS topic
 team        = "platform-engineering"
 cost_center = "engineering-production"
 extra_tags = {
-  Compliance    = "SOC2"
-  DataClass     = "confidential"
-  BackupPolicy  = "daily"
+  Compliance   = "SOC2"
+  DataClass    = "confidential"
+  BackupPolicy = "daily"
 }

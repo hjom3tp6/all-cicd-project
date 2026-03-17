@@ -1,5 +1,5 @@
 # Trading System Systemd Service
-# Managed by Ansible
+# Managed by Ansible (static unit)
 
 [Unit]
 Description=Trading System Spring Boot Application
@@ -11,39 +11,33 @@ Type=simple
 User=trading-app
 Group=trading-app
 
-ExecStart=/usr/bin/java \
-  {{ trading_app_java_opts }} \
-  -Dspring.config.location=/opt/trading-app/config/ \
-  -Dlogging.file.name=/var/log/trading-app/trading-system.log \
-  -jar {{ trading_app_jar_path }}
+EnvironmentFile=-/etc/sysconfig/trading-app
+Environment=JAVA_HOME=/usr/lib/jvm/java-17-amazon-corretto
+WorkingDirectory=/opt/trading-app
+
+ExecStart=/usr/bin/java $JAVA_OPTS \
+  -Dspring.config.additional-location=/opt/trading-app/config/ \
+  -jar /opt/trading-app/trading-system.jar
 
 ExecStop=/bin/kill -SIGTERM $MAINPID
 
-# Graceful shutdown (wait for in-flight requests)
 TimeoutStopSec=30
 KillMode=mixed
 KillSignal=SIGTERM
 
-# Restart policy
 Restart=on-failure
 RestartSec=10
 StartLimitBurst=5
 StartLimitIntervalSec=60
 
-# Security hardening
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/log/trading-app /opt/trading-app
 
-# Resource limits
 LimitNOFILE=65536
 LimitNPROC=4096
-
-# Environment
-Environment=SPRING_PROFILES_ACTIVE={{ trading_app_spring_profiles }}
-Environment=JAVA_HOME=/usr/lib/jvm/java-17-amazon-corretto
 
 [Install]
 WantedBy=multi-user.target

@@ -2,7 +2,7 @@
 
 ## Terraform + Ansible + Jenkins | AWS 多環境藍綠部署
 
-> **大型企業級 CI/CD 架構設計**，涵蓋 React App (EC2+Nginx)、Java Spring Boot 交易系統 (EC2)、Python 通知系統 (EKS)、RDS MySQL，採用藍綠部署策略，三環境管理 (dev/staging/production)，GitOps 流程，並內建加密安全合規要求。
+> **大型企業級 CI/CD 架構設計**，涵蓋 React App (EC2+Nginx)、Java Spring Boot 交易系統 (EC2)、Java Spring Boot 通知系統 (EKS)、RDS MySQL，採用藍綠部署策略，三環境管理 (dev/staging/production)，GitOps 流程，並內建加密安全合規要求。
 
 ---
 
@@ -55,7 +55,7 @@
                                    │              │  ┌──────────────────────────────────┐  │       │
                                    │              │  │     EKS Cluster                  │  │       │
                                    │              │  │  ┌────────────────────────────┐  │  │       │
-                                   │              │  │  │ Notification Service (Py)  │  │  │       │
+                                   │              │  │  │ Notification Service (Java)│  │  │       │
                                    │              │  │  │ Helm Chart + Rolling Update│  │  │       │
                                    │              │  │  └────────────────────────────┘  │  │       │
                                    │              │  └──────────────────────────────────┘  │       │
@@ -78,7 +78,7 @@
 |------|------|----------|
 | **React App** | React + Nginx | EC2 ASG (藍綠) |
 | **交易系統** | Java Spring Boot | EC2 ASG (藍綠) |
-| **通知系統** | Python | EKS (Helm Chart + Rolling Update) |
+| **通知系統** | Java Spring Boot | EKS (Helm Chart + Rolling Update) |
 | **資料庫** | MySQL 8.0 | RDS Multi-AZ |
 | **基礎設施** | Terraform | S3 Remote State |
 | **組態管理** | Ansible | Dynamic Inventory |
@@ -92,6 +92,11 @@
 ```
 all-cicd-project/
 ├── README.md
+│
+├── notification-service/               # 📬 Notification Service (Spring Boot)
+│   ├── pom.xml                         # Maven build with Spring Boot 3.x
+│   ├── Dockerfile                      # Multi-stage build (cache 最佳化)
+│   └── src/                            # Java source code
 │
 ├── terraform/                          # 🏗️ Infrastructure as Code
 │   ├── main.tf                         # Root module composition
@@ -156,20 +161,19 @@ all-cicd-project/
 │   │   └── trading-app/               # Spring Boot trading system
 │   │       ├── tasks/main.yml
 │   │       ├── handlers/main.yml
-│   │       └── templates/
-│   │           ├── application.yml.j2
-│   │           ├── trading-app.service.j2
-│   │           └── health-check.sh.j2
+│   │       └── files/
+│   │           ├── application.yml
+│   │           ├── trading-app.service
+│   │           └── health-check.sh
 │   │
-│   ├── playbooks/                      # Deployment playbooks
-│   │   ├── site.yml                    # Full infrastructure provisioning
-│   │   ├── deploy-react.yml            # React app blue-green deploy
-│   │   ├── deploy-trading.yml          # Trading system blue-green deploy
-│   │   ├── deploy-notification.yml     # Notification service Helm deploy
-│   │   ├── blue-green-switch.yml       # ALB traffic switch
-│   │   └── rds-migrate.yml            # ⚠️ Database migration (manual gate)
-│   │
-│   └── k8s/                            # (Legacy - replaced by Helm)
+│   └── playbooks/                      # Deployment playbooks
+│       ├── site.yml                    # Full infrastructure provisioning
+│       ├── deploy-react.yml            # React app blue-green deploy
+│       ├── deploy-trading.yml          # Trading system blue-green deploy
+│       ├── deploy-notification.yml     # Notification service Helm deploy
+│       ├── blue-green-switch.yml       # ALB traffic switch
+│       ├── check-trading-role.yml      # Trading role syntax check helper
+│       └── rds-migrate.yml            # ⚠️ Database migration (manual gate)
 │
 ├── kubernetes/                         # ☸️ Helm Charts
 │   └── charts/
@@ -453,7 +457,7 @@ ansible-playbook playbooks/rds-migrate.yml \
 |----------|------|----------|------|
 | **React App** | `Jenkinsfile.react` | Git Push / Manual | 前端 Build → Test → Deploy |
 | **Trading System** | `Jenkinsfile.trading` | Git Push / Manual | 後端 Build → Test → SAST → Deploy |
-| **Notification Service** | `Jenkinsfile.notification` | Git Push / Manual | Python → Docker → Helm Deploy to EKS |
+| **Notification Service** | `Jenkinsfile.notification` | Git Push / Manual | Maven → Docker → Helm Deploy to EKS |
 | **Infrastructure** | `Jenkinsfile.infra` | Manual / PR Merge | Terraform Plan → Apply |
 | **RDS Migration** | `Jenkinsfile.rds-migration` | **Manual Only** | DB Schema 變更（需 DBA 核准） |
 
@@ -463,8 +467,8 @@ ansible-playbook playbooks/rds-migrate.yml \
 ```
 Checkout → Install → Lint & Quality (ESLint + TypeScript) → Unit Tests
 → Security Audit (npm audit + Snyk) → Build → SAST (SonarQube)
-→ Deploy (Ansible Blue/Green) → Integration Tests
-→ [Production Approval] → Switch Traffic
+→ Deploy (Ansible Blue/Green) → Resolve ALB Config
+→ Integration Tests → [Production Approval] → Switch Traffic
 ```
 
 #### Trading System Pipeline 階段
@@ -472,7 +476,7 @@ Checkout → Install → Lint & Quality (ESLint + TypeScript) → Unit Tests
 Checkout → Compile → Unit Tests (JaCoCo Coverage)
 → Integration Tests → Security Scan (OWASP + SpotBugs)
 → Package JAR → SonarQube → Quality Gate
-→ Deploy (Ansible Blue/Green, Serial:1)
+→ Deploy (Ansible Blue/Green, Serial:1) → Resolve ALB Config
 → [Performance Tests (JMeter, staging only)]
 → [Production Approval] → Switch Traffic
 ```
@@ -484,8 +488,8 @@ Checkout → Compile → Unit Tests (JaCoCo Coverage)
 Checkout → Lint (flake8 + mypy + bandit) → Unit Tests (pytest + coverage)
 → Docker Build → Push to ECR → Image Scan (Trivy)
 → Helm Lint → Helm Template (Render) → Helm Diff (Preview)
-→ Helm Upgrade --install (--atomic) → Helm Test → Rollout Status
 → [Production Approval]
+→ Helm Upgrade --install (--atomic) → Helm Test → Rollout Status
 ```
 
 > 💡 **`--atomic` 旗標**：Helm 部署失敗時自動回滾到前一版本，無需手動介入。
@@ -724,7 +728,7 @@ aws rds restore-db-instance-from-db-snapshot \
 | WAF 防護 | AWS WAFv2 (SQL injection, Rate limit) | `modules/alb/main.tf` |
 | 審計日誌 | VPC Flow Logs, CloudTrail, auditd | `modules/vpc/main.tf`, `roles/common/` |
 | OS 硬化 | SSH 限制, fail2ban, kernel sysctl | `roles/common/` |
-| 容器安全 | read-only rootfs, non-root, NetworkPolicy | `k8s/notification-service/` |
+| 容器安全 | read-only rootfs, non-root, NetworkPolicy | `kubernetes/charts/notification-service/` |
 | SAST/SCA | SonarQube, OWASP, Snyk, Trivy | Jenkins Pipelines |
 
 ---
@@ -931,5 +935,5 @@ terraform force-unlock <LOCK_ID>
 ---
 
 > 🛠️ **Maintained by**: Platform Engineering Team  
-> 📅 **Last Updated**: 2026-02-12  
+> 📅 **Last Updated**: 2026-02-26  
 > 📌 **Version**: 1.0.0

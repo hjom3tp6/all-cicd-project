@@ -54,19 +54,57 @@
   notify: restart trading-app
 
 # ─── Application Configuration ───────────────────────
-- name: Deploy application.yml
-  template:
-    src: application.yml.j2
+
+- name: Deploy application.yml (static; configured via env vars)
+  copy:
+    src: application.yml
     dest: /opt/trading-app/config/application.yml
     owner: trading-app
     group: trading-app
     mode: '0640'
   notify: restart trading-app
 
+- name: Deploy trading-app environment file
+  copy:
+    dest: /etc/sysconfig/trading-app
+    owner: root
+    group: trading-app
+    mode: '0640'
+    content: |
+      # Managed by Ansible
+      # Environment: {{ env }}
+      
+      SPRING_PROFILES_ACTIVE={{ trading_app_spring_profiles | quote }}
+      SERVER_PORT={{ trading_app_port }}
+      MANAGEMENT_SERVER_PORT={{ trading_app_management_port }}
+      
+      SPRING_DATASOURCE_URL={{ ('jdbc:mysql://' ~ db_host ~ ':' ~ db_port ~ '/' ~ db_name ~ '?useSSL=true&requireSSL=true&serverTimezone=UTC') | quote }}
+      SPRING_DATASOURCE_USERNAME={{ db_username | quote }}
+      SPRING_DATASOURCE_PASSWORD={{ db_password | quote }}
+      
+      JAVA_OPTS={{ trading_app_java_opts | quote }}
+      LOGGING_FILE_NAME={{ '/var/log/trading-app/trading-system.log' | quote }}
+      
+      LOG_LEVEL_ROOT={{ trading_app_log_level | quote }}
+      LOG_LEVEL_APP={{ trading_app_log_level | quote }}
+      LOG_LEVEL_SPRING_SECURITY={{ ('WARN' if env == 'production' else 'DEBUG') | quote }}
+      LOG_LEVEL_HIBERNATE_SQL={{ ('DEBUG' if env == 'dev' else 'WARN') | quote }}
+      
+      DB_POOL_MAX={{ '30' if env == 'production' else '10' }}
+      DB_POOL_MIN_IDLE={{ '10' if env == 'production' else '5' }}
+      JPA_SHOW_SQL={{ 'true' if env == 'dev' else 'false' }}
+      TOMCAT_MAX_THREADS={{ '200' if env == 'production' else '50' }}
+      MANAGEMENT_HEALTH_SHOW_DETAILS={{ 'never' if env == 'production' else 'always' }}
+      
+      JWT_SECRET={{ (vault_jwt_secret | default('change-me')) | quote }}
+      CORS_ALLOWED_ORIGINS={{ ('*' if env == 'dev' else 'https://app.' + env + '.example.com') | quote }}
+  notify: restart trading-app
+
 # ─── Systemd Service ─────────────────────────────────
-- name: Deploy systemd service file
-  template:
-    src: trading-app.service.j2
+
+- name: Deploy systemd service file (static)
+  copy:
+    src: trading-app.service
     dest: /etc/systemd/system/trading-app.service
     owner: root
     group: root
@@ -76,9 +114,10 @@
     - restart trading-app
 
 # ─── Health Check Script ─────────────────────────────
-- name: Deploy health check script
-  template:
-    src: health-check.sh.j2
+
+- name: Deploy health check script (static)
+  copy:
+    src: health-check.sh
     dest: /opt/trading-app/scripts/health-check.sh
     owner: trading-app
     group: trading-app

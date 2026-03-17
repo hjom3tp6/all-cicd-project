@@ -10,12 +10,30 @@ variable "availability_zones" { type = list(string) }
 variable "public_subnet_cidrs" { type = list(string) }
 variable "private_subnet_cidrs" { type = list(string) }
 variable "database_subnet_cidrs" { type = list(string) }
-variable "enable_nat_gateway" { type = bool; default = true }
-variable "single_nat_gateway" { type = bool; default = false }
-variable "enable_vpn_gateway" { type = bool; default = false }
-variable "enable_flow_logs" { type = bool; default = true }
-variable "flow_log_retention" { type = number; default = 90 }
-variable "tags" { type = map(string); default = {} }
+variable "enable_nat_gateway" {
+  type    = bool
+  default = true
+}
+variable "single_nat_gateway" {
+  type    = bool
+  default = false
+}
+variable "enable_vpn_gateway" {
+  type    = bool
+  default = false
+}
+variable "enable_flow_logs" {
+  type    = bool
+  default = true
+}
+variable "flow_log_retention" {
+  type    = number
+  default = 90
+}
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
 
 locals {
   name_prefix = "${var.project_name}-${var.environment}"
@@ -51,10 +69,10 @@ resource "aws_subnet" "public" {
   map_public_ip_on_launch = true
 
   tags = merge(var.tags, {
-    Name                                           = "${local.name_prefix}-public-${var.availability_zones[count.index]}"
-    "kubernetes.io/role/elb"                        = "1"
+    Name                                             = "${local.name_prefix}-public-${var.availability_zones[count.index]}"
+    "kubernetes.io/role/elb"                         = "1"
     "kubernetes.io/cluster/${local.name_prefix}-eks" = "shared"
-    Tier                                            = "public"
+    Tier                                             = "public"
   })
 }
 
@@ -67,7 +85,7 @@ resource "aws_subnet" "private" {
   availability_zone = var.availability_zones[count.index]
 
   tags = merge(var.tags, {
-    Name                                            = "${local.name_prefix}-private-${var.availability_zones[count.index]}"
+    Name                                             = "${local.name_prefix}-private-${var.availability_zones[count.index]}"
     "kubernetes.io/role/internal-elb"                = "1"
     "kubernetes.io/cluster/${local.name_prefix}-eks" = "shared"
     Tier                                             = "private"

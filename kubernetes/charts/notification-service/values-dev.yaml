@@ -8,8 +8,8 @@ replicaCount: 1
 app:
   environment: dev
   logLevel: DEBUG
-  workers: "1"
   notificationBatchSize: "5"
+  processIntervalMs: "10000"
 
 autoscaling:
   enabled: false  # Dev 不需要自動伸縮

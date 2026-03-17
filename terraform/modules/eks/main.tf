@@ -15,12 +15,30 @@ variable "node_desired_size" { type = number }
 variable "cluster_security_group_id" { type = string }
 variable "node_security_group_id" { type = string }
 variable "kms_key_arn" { type = string }
-variable "enable_cluster_autoscaler" { type = bool; default = true }
-variable "enable_metrics_server" { type = bool; default = true }
-variable "enable_aws_lb_controller" { type = bool; default = true }
-variable "enable_external_dns" { type = bool; default = false }
-variable "enable_fluentbit" { type = bool; default = true }
-variable "tags" { type = map(string); default = {} }
+variable "enable_cluster_autoscaler" {
+  type    = bool
+  default = true
+}
+variable "enable_metrics_server" {
+  type    = bool
+  default = true
+}
+variable "enable_aws_lb_controller" {
+  type    = bool
+  default = true
+}
+variable "enable_external_dns" {
+  type    = bool
+  default = false
+}
+variable "enable_fluentbit" {
+  type    = bool
+  default = true
+}
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
 
 locals {
   name_prefix  = "${var.project_name}-${var.environment}"
@@ -166,7 +184,7 @@ resource "aws_eks_node_group" "main" {
   }
 
   tags = merge(var.tags, {
-    "k8s.io/cluster-autoscaler/enabled"            = "true"
+    "k8s.io/cluster-autoscaler/enabled"               = "true"
     "k8s.io/cluster-autoscaler/${local.cluster_name}" = "owned"
   })
 
@@ -260,8 +278,8 @@ resource "aws_eks_addon" "vpc_cni" {
 }
 
 resource "aws_eks_addon" "coredns" {
-  cluster_name  = aws_eks_cluster.main.name
-  addon_name    = "coredns"
+  cluster_name = aws_eks_cluster.main.name
+  addon_name   = "coredns"
 
   resolve_conflicts_on_create = "OVERWRITE"
 
@@ -271,8 +289,8 @@ resource "aws_eks_addon" "coredns" {
 }
 
 resource "aws_eks_addon" "kube_proxy" {
-  cluster_name  = aws_eks_cluster.main.name
-  addon_name    = "kube-proxy"
+  cluster_name = aws_eks_cluster.main.name
+  addon_name   = "kube-proxy"
 
   resolve_conflicts_on_create = "OVERWRITE"
 

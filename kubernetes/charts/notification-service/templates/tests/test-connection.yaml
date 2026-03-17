@@ -22,7 +22,7 @@ spec:
         - -c
         - |
           echo "Testing notification-service health endpoint..."
-          curl -sf http://{{ include "notification-service.fullname" . }}:{{ .Values.service.port }}/health
+          curl -sf http://{{ include "notification-service.fullname" . }}:{{ .Values.service.port }}/actuator/health
           RESULT=$?
           if [ $RESULT -eq 0 ]; then
             echo "✅ Health check passed"
@@ -31,8 +31,8 @@ spec:
             exit 1
           fi
 
-          echo "Testing notification-service ready endpoint..."
-          curl -sf http://{{ include "notification-service.fullname" . }}:{{ .Values.service.port }}/ready
+          echo "Testing notification-service readiness endpoint..."
+          curl -sf http://{{ include "notification-service.fullname" . }}:{{ .Values.service.port }}/actuator/health/readiness
           RESULT=$?
           if [ $RESULT -eq 0 ]; then
             echo "✅ Readiness check passed"

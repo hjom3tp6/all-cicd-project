@@ -1,0 +1,60 @@
+########################################
+# Notification Service - Spring Boot
+# Default Configuration
+########################################
+
+server:
+  port: 8080
+  shutdown: graceful
+
+spring:
+  application:
+    name: notification-service
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:notification_db}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+
+# Actuator endpoints for K8s probes & Prometheus
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+      probes:
+        enabled: true
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+
+# Application settings
+app:
+  max-retries: ${MAX_RETRIES:3}
+  notification-batch-size: ${NOTIFICATION_BATCH_SIZE:10}
+  process-interval-ms: ${PROCESS_INTERVAL_MS:5000}
+
+aws:
+  region: ${AWS_REGION:ap-northeast-1}
+
+logging:
+  level:
+    root: ${LOG_LEVEL:INFO}
+    com.enterprise.notification: ${LOG_LEVEL:INFO}

@@ -6,16 +6,34 @@
 variable "project_name" { type = string }
 variable "environment" { type = string }
 variable "aws_region" { type = string }
-variable "alarm_sns_topic_arn" { type = string; default = "" }
+variable "alarm_sns_topic_arn" {
+  type    = string
+  default = ""
+}
 variable "alb_arn_suffix" { type = string }
 variable "rds_instance_id" { type = string }
 variable "react_asg_name" { type = string }
 variable "trading_asg_name" { type = string }
-variable "eks_cluster_name" { type = string; default = "" }
-variable "cpu_alarm_threshold" { type = number; default = 70 }
-variable "memory_alarm_threshold" { type = number; default = 75 }
-variable "rds_connection_threshold" { type = number; default = 100 }
-variable "tags" { type = map(string); default = {} }
+variable "eks_cluster_name" {
+  type    = string
+  default = ""
+}
+variable "cpu_alarm_threshold" {
+  type    = number
+  default = 70
+}
+variable "memory_alarm_threshold" {
+  type    = number
+  default = 75
+}
+variable "rds_connection_threshold" {
+  type    = number
+  default = 100
+}
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
 
 locals {
   name_prefix = "${var.project_name}-${var.environment}"

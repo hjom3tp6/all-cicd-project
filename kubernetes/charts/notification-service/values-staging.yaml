@@ -8,8 +8,8 @@ replicaCount: 2
 app:
   environment: staging
   logLevel: INFO
-  workers: "2"
   notificationBatchSize: "50"
+  processIntervalMs: "5000"
 
 autoscaling:
   enabled: true
@@ -19,10 +19,10 @@ autoscaling:
 resources:
   requests:
     cpu: 200m
-    memory: 256Mi
+    memory: 384Mi
   limits:
     cpu: 500m
-    memory: 512Mi
+    memory: 768Mi
 
 podDisruptionBudget:
   enabled: true

@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "notification-service.labels" . | nindent 4 }}
 data:
-  log_level: {{ .Values.app.logLevel | quote }}
-  workers: {{ .Values.app.workers | quote }}
-  max_retries: {{ .Values.app.maxRetries | quote }}
-  notification_batch_size: {{ .Values.app.notificationBatchSize | quote }}
+  LOG_LEVEL: {{ .Values.app.logLevel | quote }}
+  MAX_RETRIES: {{ .Values.app.maxRetries | quote }}
+  NOTIFICATION_BATCH_SIZE: {{ .Values.app.notificationBatchSize | quote }}
+  PROCESS_INTERVAL_MS: {{ .Values.app.processIntervalMs | quote }}

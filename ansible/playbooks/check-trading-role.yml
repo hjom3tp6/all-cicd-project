@@ -1,0 +1,28 @@
+---
+########################################
+# Syntax-check helper for trading-app role
+# Usage:
+#   ansible-playbook --syntax-check playbooks/check-trading-role.yml
+########################################
+
+- name: "Parse trading-app role"
+  hosts: localhost
+  connection: local
+  gather_facts: no
+
+  vars:
+    env: dev
+    trading_app_port: 8080
+    trading_app_management_port: 8081
+    trading_app_java_opts: "-Xms512m -Xmx1024m -XX:+UseG1GC"
+    trading_app_spring_profiles: "dev"
+    trading_app_log_level: DEBUG
+    trading_app_jar_path: /opt/trading-app/trading-system.jar
+    db_host: localhost
+    db_port: 3306
+    db_name: enterprise_db
+    db_username: user
+    db_password: pass
+
+  roles:
+    - trading-app

@@ -17,12 +17,27 @@ variable "deletion_protection" { type = bool }
 variable "database_name" { type = string }
 variable "security_group_ids" { type = list(string) }
 variable "kms_key_arn" { type = string }
-variable "enable_enhanced_monitoring" { type = bool; default = true }
+variable "enable_enhanced_monitoring" {
+  type    = bool
+  default = true
+}
 variable "monitoring_role_arn" { type = string }
-variable "cloudwatch_log_retention" { type = number; default = 90 }
-variable "enable_performance_insights" { type = bool; default = true }
-variable "performance_insights_kms_key_arn" { type = string; default = "" }
-variable "tags" { type = map(string); default = {} }
+variable "cloudwatch_log_retention" {
+  type    = number
+  default = 90
+}
+variable "enable_performance_insights" {
+  type    = bool
+  default = true
+}
+variable "performance_insights_kms_key_arn" {
+  type    = string
+  default = ""
+}
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
 
 locals {
   name_prefix = "${var.project_name}-${var.environment}"
@@ -162,27 +177,27 @@ resource "aws_db_instance" "main" {
 
   # Backup Configuration
   backup_retention_period = var.backup_retention_period
-  backup_window           = "03:00-04:00"      # UTC
+  backup_window           = "03:00-04:00" # UTC
   maintenance_window      = "sun:04:00-sun:05:00"
   copy_tags_to_snapshot   = true
 
   # Monitoring
-  monitoring_interval          = var.enable_enhanced_monitoring ? 60 : 0
-  monitoring_role_arn          = var.enable_enhanced_monitoring ? var.monitoring_role_arn : null
-  performance_insights_enabled = var.enable_performance_insights
-  performance_insights_kms_key_id = var.enable_performance_insights ? var.performance_insights_kms_key_arn : null
+  monitoring_interval                   = var.enable_enhanced_monitoring ? 60 : 0
+  monitoring_role_arn                   = var.enable_enhanced_monitoring ? var.monitoring_role_arn : null
+  performance_insights_enabled          = var.enable_performance_insights
+  performance_insights_kms_key_id       = var.enable_performance_insights ? var.performance_insights_kms_key_arn : null
   performance_insights_retention_period = var.enable_performance_insights ? 731 : null # 2 years
 
   # CloudWatch Logs Export
   enabled_cloudwatch_logs_exports = ["audit", "error", "general", "slowquery"]
 
   # Security
-  deletion_protection      = var.deletion_protection
-  skip_final_snapshot      = var.environment == "dev"
-  final_snapshot_identifier = var.environment != "dev" ? "${local.name_prefix}-final-snapshot" : null
-  publicly_accessible      = false
+  deletion_protection                 = var.deletion_protection
+  skip_final_snapshot                 = var.environment == "dev"
+  final_snapshot_identifier           = var.environment != "dev" ? "${local.name_prefix}-final-snapshot" : null
+  publicly_accessible                 = false
   iam_database_authentication_enabled = true
-  auto_minor_version_upgrade = true
+  auto_minor_version_upgrade          = true
 
   # Apply changes during maintenance window in production
   apply_immediately = var.environment != "production"
@@ -214,9 +229,9 @@ resource "aws_db_instance" "read_replica" {
   monitoring_role_arn          = var.enable_enhanced_monitoring ? var.monitoring_role_arn : null
   performance_insights_enabled = var.enable_performance_insights
 
-  publicly_accessible    = false
+  publicly_accessible        = false
   auto_minor_version_upgrade = true
-  apply_immediately      = false
+  apply_immediately          = false
 
   tags = merge(var.tags, {
     Name = "${local.name_prefix}-mysql-replica"

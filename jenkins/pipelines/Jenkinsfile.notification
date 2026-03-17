@@ -1,6 +1,7 @@
 ////////////////////////////////////////
-// Jenkinsfile - Notification Service (Python/EKS)
+// Jenkinsfile - Notification Service (Spring Boot/EKS)
 // Helm-based Deployment on Kubernetes
+// Cache 最佳化：Maven repo cache + Docker BuildKit cache
 ////////////////////////////////////////
 
 @Library('enterprise-cicd-library') _
@@ -20,11 +21,17 @@ pipeline {
 
     environment {
         APP_NAME        = 'notification-service'
+        APP_DIR         = 'notification-service'
         AWS_REGION      = 'ap-northeast-1'
         ECR_REPO        = credentials('ecr-repo-url')
         SLACK_CHANNEL   = '#notification-deployments'
-        PYTHON_VERSION  = '3.11'
+        JAVA_HOME       = tool('JDK-17')
+        MAVEN_HOME      = tool('Maven-3.9')
+        PATH            = "${env.JAVA_HOME}/bin:${env.MAVEN_HOME}/bin:${env.PATH}"
         HELM_CHART_PATH = 'kubernetes/charts/notification-service'
+        // ── Cache 路徑 ──
+        MAVEN_OPTS      = '-Dmaven.repo.local=${WORKSPACE}/.m2/repository'
+        DOCKER_BUILDKIT = '1'
     }
 
     parameters {
@@ -52,10 +59,12 @@ pipeline {
                 checkout scm
                 script {
                     def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
-                    env.APP_VERSION = sh(
-                        script: "python3 setup.py --version 2>/dev/null || echo '0.0.0'",
-                        returnStdout: true
-                    ).trim()
+                    dir(env.APP_DIR) {
+                        env.APP_VERSION = sh(
+                            script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout",
+                            returnStdout: true
+                        ).trim()
+                    }
                     env.GIT_COMMIT_SHORT = sh(
                         script: 'git rev-parse --short HEAD',
                         returnStdout: true
@@ -70,30 +79,60 @@ pipeline {
             }
         }
 
-        // ─── Python Setup & Lint ───────────────────────
-        stage('Lint & Quality') {
+        // ─── Restore Maven Cache ───────────────────────
+        // 使用 Jenkins stash 或 workspace cache plugin 加速依賴下載
+        stage('Restore Cache') {
+            steps {
+                cache(maxCacheSize: 500, defaultBranch: 'main',
+                      caches: [
+                          arbitraryFileCache(
+                              path: '.m2/repository',
+                              includes: '**/*',
+                              cacheValidityDecidingFile: "${env.APP_DIR}/pom.xml"
+                          )
+                      ]) {
+                    echo "Maven cache restored (keyed by pom.xml hash)"
+                }
+            }
+        }
+
+        // ─── Compile ──────────────────────────────────
+        stage('Compile') {
+            steps {
+                dir(env.APP_DIR) {
+                    sh 'mvn clean compile -DskipTests -B -q'
+                }
+            }
+        }
+
+        // ─── Lint & Security ──────────────────────────
+        stage('Lint & Security') {
             when {
                 not { expression { params.SKIP_TESTS && params.ENVIRONMENT == 'dev' } }
             }
-            steps {
-                sh '''
-                    python3 -m venv .venv
-                    . .venv/bin/activate
-                    pip install -r requirements.txt -r requirements-dev.txt
-
-                    echo "=== Running flake8 ==="
-                    flake8 src/ --max-line-length=120 --format=pylint --output-file=flake8-report.txt || true
-
-                    echo "=== Running mypy ==="
-                    mypy src/ --ignore-missing-imports || true
-
-                    echo "=== Running bandit (security) ==="
-                    bandit -r src/ -f json -o bandit-report.json || true
-                '''
-            }
-            post {
-                always {
-                    recordIssues(tools: [pyLint(pattern: 'flake8-report.txt')])
+            parallel {
+                stage('SpotBugs') {
+                    steps {
+                        dir(env.APP_DIR) {
+                            sh 'mvn spotbugs:check -B || true'
+                        }
+                    }
+                }
+                stage('OWASP Dependency Check') {
+                    steps {
+                        dir(env.APP_DIR) {
+                            sh 'mvn org.owasp:dependency-check-maven:check -DfailBuildOnCVSS=7 -B || true'
+                        }
+                    }
+                    post {
+                        always {
+                            publishHTML(target: [
+                                reportDir: "${env.APP_DIR}/target",
+                                reportFiles: 'dependency-check-report.html',
+                                reportName: 'OWASP Dependency Check'
+                            ])
+                        }
+                    }
                 }
             }
         }
@@ -104,34 +143,78 @@ pipeline {
                 not { expression { params.SKIP_TESTS && params.ENVIRONMENT == 'dev' } }
             }
             steps {
-                sh '''
-                    . .venv/bin/activate
-                    pytest tests/ \
-                        --cov=src \
-                        --cov-report=xml:coverage.xml \
-                        --cov-report=html:htmlcov \
-                        --junitxml=pytest-report.xml \
-                        -v
-                '''
+                dir(env.APP_DIR) {
+                    sh 'mvn test -Dspring.profiles.active=test -B'
+                }
             }
             post {
                 always {
-                    junit 'pytest-report.xml'
-                    cobertura coberturaReportFile: 'coverage.xml'
+                    junit "${env.APP_DIR}/**/target/surefire-reports/*.xml"
+                    jacoco(
+                        execPattern: "${env.APP_DIR}/**/target/jacoco.exec",
+                        classPattern: "${env.APP_DIR}/**/target/classes",
+                        sourcePattern: "${env.APP_DIR}/**/src/main/java",
+                        exclusionPattern: '**/test/**'
+                    )
                 }
             }
         }
 
-        // ─── Docker Build ──────────────────────────────
+        // ─── Integration Tests ─────────────────────────
+        stage('Integration Tests') {
+            when {
+                expression { params.ENVIRONMENT != 'dev' }
+            }
+            steps {
+                dir(env.APP_DIR) {
+                    sh 'mvn verify -P integration-test -Dspring.profiles.active=test -B'
+                }
+            }
+            post {
+                always {
+                    junit "${env.APP_DIR}/**/target/failsafe-reports/*.xml"
+                }
+            }
+        }
+
+        // ─── Package ──────────────────────────────────
+        stage('Package') {
+            steps {
+                dir(env.APP_DIR) {
+                    sh "mvn package -DskipTests -Drevision=${env.BUILD_TAG} -B -q"
+                }
+            }
+            post {
+                success {
+                    archiveArtifacts(
+                        artifacts: "${env.APP_DIR}/target/*.jar",
+                        fingerprint: true
+                    )
+                }
+            }
+        }
+
+        // ─── Docker Build (BuildKit cache) ─────────────
         stage('Docker Build') {
             steps {
                 script {
-                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
-                    utils.dockerBuildAndPush(
-                        env.APP_NAME,
-                        env.BUILD_TAG,
-                        env.ECR_REPO
-                    )
+                    sh """
+                        aws ecr get-login-password --region ${env.AWS_REGION} | \
+                            docker login --username AWS --password-stdin ${env.ECR_REPO}
+
+                        cd ${env.APP_DIR}
+
+                        docker build \
+                            -t ${env.ECR_REPO}/${env.APP_NAME}:${env.BUILD_TAG} \
+                            -t ${env.ECR_REPO}/${env.APP_NAME}:latest \
+                            --build-arg VERSION=${env.BUILD_TAG} \
+                            --build-arg BUILD_NUMBER=${env.BUILD_NUMBER} \
+                            --cache-from ${env.ECR_REPO}/${env.APP_NAME}:latest \
+                            .
+
+                        docker push ${env.ECR_REPO}/${env.APP_NAME}:${env.BUILD_TAG}
+                        docker push ${env.ECR_REPO}/${env.APP_NAME}:latest
+                    """
                 }
             }
         }
@@ -146,6 +229,37 @@ pipeline {
                         --format table \
                         ${env.DOCKER_TAG} || true
                 """
+            }
+        }
+
+        // ─── SonarQube Analysis ────────────────────────
+        stage('SonarQube') {
+            when {
+                expression { params.ENVIRONMENT != 'dev' }
+            }
+            steps {
+                dir(env.APP_DIR) {
+                    withSonarQubeEnv('enterprise-sonarqube') {
+                        sh """
+                            mvn sonar:sonar \
+                                -Dsonar.projectVersion=${env.BUILD_TAG} \
+                                -Dsonar.branch.name=${env.BRANCH_NAME} \
+                                -B
+                        """
+                    }
+                }
+            }
+        }
+
+        // ─── Quality Gate ──────────────────────────────
+        stage('Quality Gate') {
+            when {
+                expression { params.ENVIRONMENT != 'dev' }
+            }
+            steps {
+                timeout(time: 10, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                }
             }
         }
 
@@ -196,6 +310,22 @@ pipeline {
             }
         }
 
+        // ─── Production Approval ───────────────────────
+        stage('Production Approval') {
+            when {
+                allOf {
+                    expression { params.ENVIRONMENT == 'production' }
+                    not { expression { params.DRY_RUN } }
+                }
+            }
+            steps {
+                script {
+                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
+                    utils.waitForApproval('Notification Service Production Deploy', 60)
+                }
+            }
+        }
+
         // ─── Deploy to EKS via Helm ────────────────────
         stage('Deploy to EKS') {
             when {
@@ -243,19 +373,6 @@ pipeline {
                 """
             }
         }
-
-        // ─── Production Approval ───────────────────────
-        stage('Production Approval') {
-            when {
-                expression { params.ENVIRONMENT == 'production' }
-            }
-            steps {
-                script {
-                    def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
-                    utils.waitForApproval('Notification Service Production Deploy', 60)
-                }
-            }
-        }
     }
 
     post {
@@ -278,7 +395,10 @@ pipeline {
             }
         }
         always {
-            cleanWs()
+            // 保留 Maven cache，清除其餘 workspace
+            cleanWs(deleteDirs: true, patterns: [
+                [pattern: '.m2/repository/**', type: 'EXCLUDE']
+            ])
         }
     }
 }

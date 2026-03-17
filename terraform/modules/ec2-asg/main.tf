@@ -17,10 +17,22 @@ variable "security_group_ids" { type = list(string) }
 variable "iam_instance_profile" { type = string }
 variable "target_group_arns" { type = list(string) }
 variable "kms_key_arn" { type = string }
-variable "deployment_color" { type = string; default = "blue" }
-variable "health_check_type" { type = string; default = "ELB" }
-variable "health_check_grace_period" { type = number; default = 300 }
-variable "tags" { type = map(string); default = {} }
+variable "deployment_color" {
+  type    = string
+  default = "blue"
+}
+variable "health_check_type" {
+  type    = string
+  default = "ELB"
+}
+variable "health_check_grace_period" {
+  type    = number
+  default = 300
+}
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
 
 locals {
   name_prefix = "${var.project_name}-${var.environment}-${var.app_name}"
@@ -186,7 +198,7 @@ resource "aws_autoscaling_policy" "request_count_target" {
   target_tracking_configuration {
     predefined_metric_specification {
       predefined_metric_type = "ALBRequestCountPerTarget"
-      resource_label         = "${var.target_group_arns[0]}" # Blue TG
+      resource_label         = var.target_group_arns[0] # Blue TG
     }
     target_value = 1000.0
   }

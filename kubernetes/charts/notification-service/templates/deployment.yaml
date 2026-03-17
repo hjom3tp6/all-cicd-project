@@ -97,12 +97,25 @@ spec:
               valueFrom:
                 configMapKeyRef:
                   name: {{ include "notification-service.fullname" . }}
-                  key: log_level
-            - name: WORKERS
+                  key: LOG_LEVEL
+            - name: MAX_RETRIES
               valueFrom:
                 configMapKeyRef:
                   name: {{ include "notification-service.fullname" . }}
-                  key: workers
+                  key: MAX_RETRIES
+            - name: NOTIFICATION_BATCH_SIZE
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "notification-service.fullname" . }}
+                  key: NOTIFICATION_BATCH_SIZE
+            - name: PROCESS_INTERVAL_MS
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "notification-service.fullname" . }}
+                  key: PROCESS_INTERVAL_MS
+            # JVM 容器記憶體感知調優
+            - name: JAVA_OPTS
+              value: "-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0"
 
           # Resources
           resources:

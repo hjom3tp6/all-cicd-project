@@ -369,13 +369,14 @@
   - Systemd Service 配置
 
 - [ ] **深入 Systemd Service**
-  - `ansible/roles/trading-app/templates/trading-app.service.j2`
+  - `ansible/roles/trading-app/files/trading-app.service`
   - 安全特性：`NoNewPrivileges`, `PrivateTmp`, `ProtectSystem`
   - 資源限制：`LimitNOFILE`, `LimitNPROC`
   - Graceful Shutdown：`TimeoutStopSec=30`
 
 - [ ] **Spring Boot 配置**
-  - `ansible/roles/trading-app/templates/application.yml.j2`
+  - `ansible/roles/trading-app/files/application.yml`
+  - 環境變數注入：`/etc/sysconfig/trading-app`
   - 資料庫連線池配置（HikariCP）
   - Actuator Health Checks
 
@@ -388,7 +389,7 @@
 - [ ] **實作練習**
   ```bash
   # 查看 Systemd Service 的安全特性
-  cat ansible/roles/trading-app/templates/trading-app.service.j2 | grep -E "NoNewPrivileges|PrivateTmp|ProtectSystem"
+  cat ansible/roles/trading-app/files/trading-app.service | grep -E "NoNewPrivileges|PrivateTmp|ProtectSystem"
   
   # 理解 Graceful Shutdown 的流程
   ```

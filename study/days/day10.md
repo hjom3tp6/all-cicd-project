@@ -78,19 +78,35 @@ Andy 和阿凱交換了一個眼神。阿凱說：「如果中斷了，我們兩
   notify: restart trading-app
 
 # ─── 應用設定 ─────────────────────────────────────────
-- name: Deploy application.yml
-  template:
-    src: application.yml.j2
+- name: Deploy application.yml (static)
+  copy:
+    src: application.yml
     dest: /opt/trading-app/config/application.yml
     owner: trading-app
     group: trading-app
     mode: '0640'    # 只有 owner 和 group 能讀
   notify: restart trading-app
 
+- name: Deploy env file (/etc/sysconfig/trading-app)
+  copy:
+    dest: /etc/sysconfig/trading-app
+    owner: root
+    group: root
+    mode: '0640'
+    content: |
+      SPRING_PROFILES_ACTIVE=staging
+      SERVER_PORT=8080
+      MANAGEMENT_SERVER_PORT=8081
+      SPRING_DATASOURCE_URL=jdbc:mysql://db:3306/enterprise_db
+      SPRING_DATASOURCE_USERNAME=...
+      SPRING_DATASOURCE_PASSWORD=...
+      JAVA_OPTS="-Xms1024m -Xmx2048m -XX:+UseG1GC"
+  notify: restart trading-app
+
 # ─── Systemd Service ─────────────────────────────────
 - name: Deploy systemd service file
-  template:
-    src: trading-app.service.j2
+  copy:
+    src: trading-app.service
     dest: /etc/systemd/system/trading-app.service
     owner: root
     group: root
@@ -107,7 +123,7 @@ Andy 和阿凱交換了一個眼神。阿凱說：「如果中斷了，我們兩
 ### Systemd Service：安全的 Java 監獄
 
 ```ini
-# ansible/roles/trading-app/templates/trading-app.service.j2
+# ansible/roles/trading-app/files/trading-app.service
 
 [Unit]
 Description=Trading System (Spring Boot)
@@ -121,17 +137,13 @@ User=trading-app
 Group=trading-app
 WorkingDirectory=/opt/trading-app
 
+EnvironmentFile=-/etc/sysconfig/trading-app
+
 # ─── JVM 調優 ────────────────────────────────────────
 ExecStart=/usr/bin/java \
-    -server \
-    -Xms{{ trading_jvm_min_heap | default('512m') }} \
-    -Xmx{{ trading_jvm_max_heap | default('1g') }} \
-    -XX:+UseG1GC \
-    -XX:MaxGCPauseMillis=200 \
-    -XX:+HeapDumpOnOutOfMemoryError \
-    -XX:HeapDumpPath=/var/log/trading-app/ \
-    -Dspring.config.location=/opt/trading-app/config/ \
-    -jar {{ trading_app_jar_path }}
+  $JAVA_OPTS \
+  -Dspring.config.additional-location=/opt/trading-app/config/ \
+  -jar /opt/trading-app/trading-system.jar
 
 # ─── Graceful Shutdown ───────────────────────────────
 ExecStop=/bin/kill -SIGTERM $MAINPID
@@ -188,19 +200,19 @@ Andy 一行一行地解釋：
 ### Spring Boot 配置
 
 ```yaml
-# ansible/roles/trading-app/templates/application.yml.j2
+# ansible/roles/trading-app/files/application.yml
 
 spring:
   application:
     name: trading-system
 
   datasource:
-    url: jdbc:mysql://{{ rds_endpoint }}:3306/{{ database_name }}?useSSL=true&requireSSL=true
-    username: "{{ db_username }}"
-    password: "{{ db_password }}"    # 從 Secrets Manager 取得
+    url: ${SPRING_DATASOURCE_URL}
+    username: ${SPRING_DATASOURCE_USERNAME}
+    password: ${SPRING_DATASOURCE_PASSWORD}    # 建議由 /etc/sysconfig/trading-app 注入
     hikari:
-      minimum-idle: {{ db_pool_min | default(5) }}
-      maximum-pool-size: {{ db_pool_max | default(20) }}
+      minimum-idle: ${DB_POOL_MIN_IDLE:5}
+      maximum-pool-size: ${DB_POOL_MAX:20}
       connection-timeout: 30000
       idle-timeout: 600000
       max-lifetime: 1800000
@@ -215,11 +227,11 @@ management:
       show-details: when-authorized
 
 server:
-  port: 8080
+  port: ${SERVER_PORT:8080}
   shutdown: graceful                    # 優雅關機
   tomcat:
-    max-threads: {{ tomcat_max_threads | default(200) }}
-    accept-count: {{ tomcat_accept_count | default(100) }}
+    max-threads: ${TOMCAT_MAX_THREADS:50}
+    accept-count: ${TOMCAT_ACCEPT_COUNT:100}
 
   # Spring Actuator 的 Graceful Shutdown
   lifecycle:
@@ -310,10 +322,10 @@ server:
 cd ansible/
 
 # 查看 Systemd Service 的安全特性
-cat roles/trading-app/templates/trading-app.service.j2 | grep -E "NoNewPrivileges|PrivateTmp|ProtectSystem"
+cat roles/trading-app/files/trading-app.service | grep -E "NoNewPrivileges|PrivateTmp|ProtectSystem"
 
 # 查看 Graceful Shutdown 配置
-grep -n "TimeoutStopSec\|shutdown\|graceful" roles/trading-app/templates/*
+grep -n "TimeoutStopSec\|shutdown\|graceful" roles/trading-app/files/*
 
 # 查看部署流程中的 ALB 操作
 grep -A 5 "deregister\|register" playbooks/deploy-trading.yml

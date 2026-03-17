@@ -122,7 +122,7 @@ pipeline {
             steps {
                 script {
                     def utils = load 'jenkins/shared-library/vars/pipelineUtils.groovy'
-                    notifySlack('APPROVAL_NEEDED',
+                    utils.notifySlack('APPROVAL_NEEDED',
                         "🗃️ Database migration requires DBA review\n" +
                         "Environment: ${params.ENVIRONMENT}\n" +
                         "Migration: ${params.MIGRATION_VERSION}",

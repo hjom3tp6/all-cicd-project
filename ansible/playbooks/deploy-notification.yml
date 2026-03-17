@@ -14,7 +14,7 @@
   gather_facts: no
 
   vars:
-    namespace: notification-service
+    k8s_namespace: notification-service
     helm_chart_path: "{{ playbook_dir }}/../../kubernetes/charts/notification-service"
     helm_release_name: notification-service
     aws_region: "{{ aws_region | default('ap-northeast-1') }}"
@@ -37,7 +37,7 @@
           ║  Version:   {{ app_version }}                     ║
           ║  Image:     {{ docker_image }}:{{ app_version }}  ║
           ║  Env:       {{ env }}                             ║
-          ║  Namespace: {{ namespace }}                       ║
+          ║  Namespace: {{ k8s_namespace }}                   ║
           ║  Chart:     {{ helm_chart_path | basename }}      ║
           ║  Release:   {{ helm_release_name }}               ║
           ╚══════════════════════════════════════════════════╝
@@ -50,7 +50,7 @@
 
     - name: Create namespace if not exists
       command: >
-        kubectl create namespace {{ namespace }} --dry-run=client -o yaml | kubectl apply -f -
+        kubectl create namespace {{ k8s_namespace }} --dry-run=client -o yaml | kubectl apply -f -
 
   tasks:
     # ─── Helm Lint (Validate Chart) ──────────────────
@@ -70,7 +70,7 @@
       command: >
         helm diff upgrade {{ helm_release_name }}
         {{ helm_chart_path }}
-        --namespace {{ namespace }}
+        --namespace {{ k8s_namespace }}
         -f {{ helm_chart_path }}/values-{{ env }}.yaml
         --set image.repository={{ docker_image }}
         --set image.tag={{ app_version }}
@@ -87,7 +87,7 @@
       command: >
         helm upgrade --install {{ helm_release_name }}
         {{ helm_chart_path }}
-        --namespace {{ namespace }}
+        --namespace {{ k8s_namespace }}
         -f {{ helm_chart_path }}/values-{{ env }}.yaml
         --set image.repository={{ docker_image }}
         --set image.tag={{ app_version }}
@@ -106,7 +106,7 @@
     - name: Wait for deployment rollout
       command: >
         kubectl rollout status deployment/{{ helm_release_name }}
-        -n {{ namespace }}
+        -n {{ k8s_namespace }}
         --timeout=300s
       register: rollout_status
 
@@ -118,7 +118,7 @@
     - name: Run Helm tests
       command: >
         helm test {{ helm_release_name }}
-        --namespace {{ namespace }}
+        --namespace {{ k8s_namespace }}
         --timeout 2m
       register: test_result
       ignore_errors: yes
@@ -130,8 +130,8 @@
     # ─── Health Check via Pod ────────────────────────
     - name: Run health check via kubectl exec
       command: >
-        kubectl exec -n {{ namespace }}
-        $(kubectl get pod -n {{ namespace }}
+        kubectl exec -n {{ k8s_namespace }}
+        $(kubectl get pod -n {{ k8s_namespace }}
           -l app.kubernetes.io/name=notification-service
           -o jsonpath='{.items[0].metadata.name}')
         -- curl -sf http://localhost:8000/health
@@ -146,7 +146,7 @@
     # ─── Deployment Summary ──────────────────────────
     - name: Get release info
       command: >
-        helm list --namespace {{ namespace }}
+        helm list --namespace {{ k8s_namespace }}
         --filter {{ helm_release_name }}
         -o yaml
       register: release_info
@@ -159,12 +159,12 @@
           
           Release:   {{ helm_release_name }}
           Version:   {{ app_version }}
-          Namespace: {{ namespace }}
+          Namespace: {{ k8s_namespace }}
           Env:       {{ env }}
           Method:    Helm (--atomic, --wait)
           
           Commands:
-            helm status {{ helm_release_name }} -n {{ namespace }}
-            helm history {{ helm_release_name }} -n {{ namespace }}
-            helm rollback {{ helm_release_name }} -n {{ namespace }}
+            helm status {{ helm_release_name }} -n {{ k8s_namespace }}
+            helm history {{ helm_release_name }} -n {{ k8s_namespace }}
+            helm rollback {{ helm_release_name }} -n {{ k8s_namespace }}
           ══════════════════════════════════════════════════

@@ -8,8 +8,8 @@ replicaCount: 3
 app:
   environment: production
   logLevel: WARNING
-  workers: "4"
   notificationBatchSize: "100"
+  processIntervalMs: "3000"
 
 autoscaling:
   enabled: true
@@ -34,10 +34,10 @@ autoscaling:
 resources:
   requests:
     cpu: 500m
-    memory: 512Mi
+    memory: 768Mi
   limits:
     cpu: 1000m
-    memory: 1Gi
+    memory: 1536Mi
 
 podDisruptionBudget:
   enabled: true

@@ -9,10 +9,22 @@ variable "vpc_id" { type = string }
 variable "vpc_cidr" { type = string }
 variable "aws_account_id" { type = string }
 variable "aws_region" { type = string }
-variable "enable_guardduty" { type = bool; default = true }
-variable "enable_config" { type = bool; default = true }
-variable "allowed_cidr_blocks" { type = list(string); default = [] }
-variable "tags" { type = map(string); default = {} }
+variable "enable_guardduty" {
+  type    = bool
+  default = true
+}
+variable "enable_config" {
+  type    = bool
+  default = true
+}
+variable "allowed_cidr_blocks" {
+  type    = list(string)
+  default = []
+}
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
 
 locals {
   name_prefix = "${var.project_name}-${var.environment}"
